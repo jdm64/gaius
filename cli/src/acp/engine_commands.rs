@@ -23,7 +23,10 @@ impl ACPEngine {
                     return resp.respond_with_error(error);
                 }
             }
-            _ => return resp.respond_with_error(Error::invalid_params()),
+            _ => {
+                self.handle_skill(command, resp).await?;
+                return Ok(());
+            }
         }
 
         let session_id = match self.sess_state.get_id() {
@@ -31,6 +34,24 @@ impl ACPEngine {
             None => return resp.respond_with_error(Error::internal_error()),
         };
         self.protocol.send_command_finished(session_id, resp, cx)
+    }
+
+    async fn handle_skill(&mut self, command: &str, resp: Responder) -> Result<(), Error> {
+        let skill_name = command.strip_prefix('/').unwrap_or(command);
+        if !self.skills.has(skill_name) {
+            return resp.respond_with_error(Error::invalid_params());
+        };
+
+        if self.actor.run_skill(skill_name.to_string()).await.is_err() {
+            return resp.respond_with_error(Error::invalid_params());
+        }
+        match self.replies.recv().await {
+            Some(CommandReply::PromptQueued { msg_id, .. }) => {
+                self.prompts.insert(msg_id, resp);
+            }
+            _ => return resp.respond_with_error(Error::internal_error()),
+        };
+        Ok(())
     }
 
     async fn handle_info(&mut self, cx: &ConnectionTo<Client>) -> Result<(), Error> {

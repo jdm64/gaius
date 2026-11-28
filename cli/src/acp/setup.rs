@@ -3,79 +3,54 @@
  */
 
 use crate::{
-    acp::{
-        engine::ACPEngine,
-        protocol::ACPProtocol,
-        state::{PendingPrompts, SessState, SharedSessionId},
-    },
-    actor::{HarnessActorClient, HarnessCommand, HarnessEvent, HarnessRxHandle},
+    acp::engine::ACPEngine,
+    actor::{HarnessActorClient, HarnessEvent, HarnessRxHandle},
     config::Config,
     harness::Harness,
     models::{ModelDef, Models},
+    skills::SkillIndex,
 };
 use agent_client_protocol::Error;
 use core::error::Error as CoreError;
-use std::sync::Arc;
-use tokio::sync::mpsc::{Sender, UnboundedReceiver};
+use tokio::sync::mpsc::UnboundedReceiver;
 
-pub struct ConnectionState {
+pub struct EngineSetup {
     pub engine: ACPEngine,
     pub events: UnboundedReceiver<HarnessEvent>,
-    pub actor_tx: Sender<HarnessCommand>,
-    pub session_id: SharedSessionId,
-    pub prompts: PendingPrompts,
 }
 
-impl ConnectionState {
-    fn default_model(models: &[ModelDef], config: &Config) -> Option<ModelDef> {
+impl EngineSetup {
+    pub async fn models(config: &Config) -> Result<Vec<ModelDef>, Error> {
+        Models::list(config)
+            .await
+            .map_err(|err| Error::internal_error().data(err.to_string()))
+    }
+
+    pub fn model(models: &[ModelDef], config: &Config) -> Option<ModelDef> {
         Models::first_from_recent(models).or_else(|| Models::first_from_config(config, models).ok())
     }
 
-    async fn create_client(
+    async fn actor_internal(
         model: &Option<ModelDef>,
         config: &Config,
     ) -> Result<(HarnessActorClient, HarnessRxHandle), Box<dyn CoreError>> {
         let mut harness = Harness::new(config, None)?;
-        if let Some(m) = model {
-            harness.set_model(m.clone()).await?;
+        if let Some(model) = model {
+            harness.set_model(model.clone()).await?;
         }
         Ok(HarnessActorClient::new(harness)?)
     }
 
-    pub async fn build(
-        config: Arc<Config>,
-        protocol: Box<dyn ACPProtocol>,
-    ) -> Result<ConnectionState, Error> {
-        let models = Models::list(config.as_ref())
+    pub async fn actor(
+        model: &Option<ModelDef>,
+        config: &Config,
+    ) -> Result<(HarnessActorClient, HarnessRxHandle), Error> {
+        Self::actor_internal(model, config)
             .await
-            .map_err(|err| Error::internal_error().data(err.to_string()))?;
-        let curr_model = Self::default_model(&models, config.as_ref());
-        let (actor, actor_rx) = Self::create_client(&curr_model, config.as_ref())
-            .await
-            .map_err(|err| Error::internal_error().data(err.to_string()))?;
-        let sess_state = SessState::default();
-        let prompts = PendingPrompts::default();
-        let engine = ACPEngine {
-            actor,
-            replies: actor_rx.replies,
-            sess_state,
-            prompts,
-            initialized: false,
-            protocol,
-            config: config.clone(),
-            models,
-            curr_model: curr_model.unwrap_or_default(),
-        };
-        let actor_tx = engine.actor.clone_tx();
-        let session_id = engine.sess_state.clone_active();
-        let prompts = engine.prompts.clone();
+            .map_err(|err| Error::internal_error().data(err.to_string()))
+    }
 
-        Ok(ConnectionState {
-            engine,
-            events: actor_rx.events,
-            actor_tx,
-            session_id,
-            prompts,
-        })
+    pub fn skills() -> Result<SkillIndex, Error> {
+        SkillIndex::load().map_err(|err| Error::internal_error().data(err.to_string()))
     }
 }

@@ -3,9 +3,7 @@
  */
 
 use crate::{
-    acp::{
-        engine::ACPEngine, event::ACPEventHandler, protocol_v2::ProtocolV2, setup::ConnectionState,
-    },
+    acp::{engine::ACPEngine, event::ACPEventHandler, protocol_v2::ProtocolV2, setup::EngineSetup},
     config::Config,
 };
 use agent_client_protocol::{
@@ -27,18 +25,22 @@ impl ACPSetupV2 {
 
 impl ConnectTo<Client> for ACPSetupV2 {
     async fn connect_to(self, client: impl ConnectTo<Agent>) -> Result<(), Error> {
-        let state = ConnectionState::build(self.config, Box::new(ProtocolV2)).await?;
+        let EngineSetup { engine, events } =
+            ACPEngine::setup(self.config, Box::new(ProtocolV2)).await?;
+        let actor_tx = engine.actor.clone_tx();
+        let session_id = engine.sess_state.clone_active();
+        let prompts = engine.prompts.clone();
 
         Agent
             .v2()
             .name("gaius")
-            .with_handler(ACPDispatchV2::new(state.engine))
+            .with_handler(ACPDispatchV2::new(engine))
             .connect_with(client, async move |cx| {
                 let handler = ACPEventHandler::new(
-                    state.events,
-                    state.actor_tx,
-                    state.session_id,
-                    state.prompts,
+                    events,
+                    actor_tx,
+                    session_id,
+                    prompts,
                     Box::new(ProtocolV2),
                 );
                 handler.run(cx.into()).await;

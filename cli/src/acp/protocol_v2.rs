@@ -199,8 +199,13 @@ impl ACPProtocol for ProtocolV2 {
         cx.send_notification(UpdateSessionNotification::new(session_id, update))
     }
 
-    fn send_commands(&self, session_id: &str, cx: &ConnectionTo<Client>) -> Result<(), Error> {
-        let commands = vec![
+    fn send_commands(
+        &self,
+        engine: &ACPEngine,
+        session_id: &str,
+        cx: &ConnectionTo<Client>,
+    ) -> Result<(), Error> {
+        let mut commands = vec![
             AvailableCommand::Command(Command::new(
                 GaiusCommand::Info.name(),
                 GaiusCommand::Info.description(),
@@ -210,6 +215,10 @@ impl ACPProtocol for ProtocolV2 {
                 "Refresh the available models",
             )),
         ];
+        let skills = engine.get_skills();
+        commands.extend(skills.into_iter().map(|(name, description)| {
+            AvailableCommand::Command(Command::new(name.clone(), description.clone()))
+        }));
         let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands));
         cx.send_notification(UpdateSessionNotification::new(session_id, update))
     }

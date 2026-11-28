@@ -6,12 +6,14 @@ use crate::{
     acp::{
         message::*,
         protocol::ACPProtocol,
+        setup::EngineSetup,
         state::{PendingPrompts, SessState},
     },
     actor::{CommandReply, HarnessActorClient},
     config::Config,
     models::{ModelDef, Models, ReasoningEffort},
     session::Session,
+    skills::SkillIndex,
 };
 use agent_client_protocol::{Client, ConnectionTo, Error, Responder};
 use serde_json::json;
@@ -28,9 +30,42 @@ pub struct ACPEngine {
     pub config: Arc<Config>,
     pub models: Vec<ModelDef>,
     pub curr_model: ModelDef,
+    pub skills: SkillIndex,
 }
 
 impl ACPEngine {
+    pub async fn setup(
+        config: Arc<Config>,
+        protocol: Box<dyn ACPProtocol>,
+    ) -> Result<EngineSetup, Error> {
+        let models = EngineSetup::models(&config).await?;
+        let curr_model = EngineSetup::model(&models, &config);
+        let (actor, actor_rx) = EngineSetup::actor(&curr_model, &config).await?;
+
+        let engine = Self {
+            actor,
+            replies: actor_rx.replies,
+            sess_state: SessState::default(),
+            prompts: PendingPrompts::default(),
+            initialized: false,
+            protocol,
+            config,
+            models,
+            curr_model: curr_model.unwrap_or_default(),
+            skills: EngineSetup::skills()?,
+        };
+        Ok(EngineSetup {
+            engine,
+            events: actor_rx.events,
+        })
+    }
+
+    pub fn get_skills(&self) -> Vec<(&String, &String)> {
+        let mut skill_list: Vec<(&String, &String)> = self.skills.map.iter().collect();
+        skill_list.sort_by_key(|(name, _)| *name);
+        skill_list
+    }
+
     pub fn model_config(&self) -> (String, Vec<(String, String)>) {
         let selected = self.curr_model.key();
         let options = self
@@ -213,7 +248,7 @@ impl ACPEngine {
 
                 self.sess_state.set(&id, snapshot.proj_dir.clone());
                 data.respond(resp, session_id, self)?;
-                self.protocol.send_commands(&id, &cx)
+                self.protocol.send_commands(self, &id, &cx)
             }
             Some(CommandReply::SessionCreated(Err(_))) | Some(CommandReply::Busy(_)) | None => {
                 resp.respond_with_error(Error::internal_error())
@@ -278,7 +313,7 @@ impl ACPEngine {
         }
 
         data.finish(resp, &cx, &session_id, self)?;
-        self.protocol.send_commands(&session_id, &cx)
+        self.protocol.send_commands(self, &session_id, &cx)
     }
 
     pub async fn handle_session_delete(

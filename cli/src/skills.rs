@@ -6,6 +6,10 @@ use crate::{dirs::Dirs, input::picklist::PickListFilter};
 use regex::Regex;
 use std::{collections::HashMap, error::Error, path::Path};
 
+pub const SKILL_NAME_PATTERN: &str = r"^[a-z0-9]+(-[a-z0-9]+)*$";
+const SKILL_NAME_MAX_LEN: usize = 64;
+const DESCRIPTION_MAX_LEN: usize = 1024;
+
 #[derive(Debug, Clone)]
 pub struct Skill {
     pub name: String,
@@ -22,13 +26,31 @@ impl PickListFilter for Skill {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct SkillIndex {
+    pub map: HashMap<String, String>,
+}
+
+impl SkillIndex {
+    pub fn load() -> Result<Self, Box<dyn Error>> {
+        let repo = SkillRepo::load()?;
+        Ok(Self {
+            map: repo
+                .skills
+                .into_iter()
+                .map(|(name, skill)| (name, skill.description))
+                .collect(),
+        })
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.map.contains_key(name)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct SkillRepo {
     pub skills: HashMap<String, Skill>,
 }
-
-pub const SKILL_NAME_PATTERN: &str = r"^[a-z0-9]+(-[a-z0-9]+)*$";
-const SKILL_NAME_MAX_LEN: usize = 64;
-const DESCRIPTION_MAX_LEN: usize = 1024;
 
 impl SkillRepo {
     pub fn load() -> Result<Self, Box<dyn Error>> {

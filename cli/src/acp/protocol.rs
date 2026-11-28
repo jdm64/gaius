@@ -25,7 +25,12 @@ pub trait ACPProtocol: Send + Sync {
         cx: &ConnectionTo<Client>,
     ) -> Result<(), Error>;
 
-    fn send_commands(&self, session_id: &str, cx: &ConnectionTo<Client>) -> Result<(), Error>;
+    fn send_commands(
+        &self,
+        engine: &ACPEngine,
+        session_id: &str,
+        cx: &ConnectionTo<Client>,
+    ) -> Result<(), Error>;
 
     fn send_agent_msg(&self, sess_id: &str, content: String, cx: &ConnectionTo<Client>);
 
