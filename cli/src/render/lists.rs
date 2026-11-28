@@ -253,7 +253,7 @@ impl Render {
             picker,
             PickListRenderSpec {
                 title: "Skills",
-                max_width: 30,
+                max_width: 80,
                 empty_text: "No matching skills",
                 background: Style::default(),
             },
