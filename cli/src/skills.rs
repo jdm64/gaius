@@ -32,8 +32,7 @@ const DESCRIPTION_MAX_LEN: usize = 1024;
 
 impl SkillRepo {
     pub fn load() -> Result<Self, Box<dyn Error>> {
-        let config_dir = Dirs::config_dir()?;
-        let skills_dir = config_dir.join("skills");
+        let skills_dir = Dirs::skills_dir()?;
         let mut repo = Self::default();
 
         if !skills_dir.exists() {

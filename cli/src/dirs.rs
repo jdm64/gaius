@@ -38,6 +38,10 @@ impl Dirs {
         Ok(Self::config_dir()?.join("config.toml"))
     }
 
+    pub fn skills_dir() -> Result<PathBuf, Box<dyn Error>> {
+        Ok(Self::config_dir()?.join("skills"))
+    }
+
     pub fn display_prefs_file() -> Result<PathBuf, Box<dyn Error>> {
         Ok(Self::config_dir()?.join("prefs_display.json"))
     }
