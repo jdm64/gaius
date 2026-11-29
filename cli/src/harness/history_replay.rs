@@ -5,6 +5,7 @@
 use crate::{
     diff_view::DiffView,
     harness::{Harness, HarnessMsg},
+    models::ModelDef,
     token_usage::TokenUsageLedger,
     tool_engine::ToolStatus,
 };
@@ -20,7 +21,12 @@ impl Harness {
     where
         F: FnMut(HarnessMsg),
     {
-        replay_messages(&self.history.messages, &self.token_usage, on_event);
+        replay_messages(
+            &self.history.messages,
+            &self.token_usage,
+            self.client.model(),
+            on_event,
+        );
         self.update_session_info();
     }
 }
@@ -92,8 +98,12 @@ impl MessageExt for ChatMessage {
 ///
 /// TUI and CLI callers can use this as the single code path for rendering
 /// both live turns and previously-saved history.
-pub fn replay_messages<F>(history: &[ChatMessage], token_usage: &TokenUsageLedger, mut on_event: F)
-where
+pub fn replay_messages<F>(
+    history: &[ChatMessage],
+    token_usage: &TokenUsageLedger,
+    model: &ModelDef,
+    mut on_event: F,
+) where
     F: FnMut(HarnessMsg),
 {
     let mut msg_id_counter = 0u32;
@@ -133,7 +143,7 @@ where
                         });
                     }
                 }
-                token_usage.emit_usage(index, &mut on_event);
+                token_usage.emit_usage(index, model, &mut on_event);
             }
             ChatRole::Assistant => {
                 let text = message.content.texts().join("");
@@ -169,7 +179,7 @@ where
                         content: text,
                     });
                 }
-                token_usage.emit_usage(index, &mut on_event);
+                token_usage.emit_usage(index, model, &mut on_event);
 
                 // Match consecutive Tool-role response messages to the pending
                 // tool calls in order.
@@ -203,7 +213,7 @@ where
                         }
                     }
                     next_msg.emit_diff_markers(&mut on_event);
-                    token_usage.emit_usage(next_index, &mut on_event);
+                    token_usage.emit_usage(next_index, model, &mut on_event);
                 }
 
                 // Any remaining unmatched calls — emit with empty result so
@@ -239,11 +249,11 @@ where
                     });
                 }
                 message.emit_diff_markers(&mut on_event);
-                token_usage.emit_usage(index, &mut on_event);
+                token_usage.emit_usage(index, model, &mut on_event);
             }
             ChatRole::System => {
                 pending_tool_calls.clear();
-                token_usage.emit_usage(index, &mut on_event);
+                token_usage.emit_usage(index, model, &mut on_event);
             }
         }
     }

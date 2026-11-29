@@ -5,7 +5,10 @@
 use genai::chat::Usage;
 use serde::{Deserialize, Serialize};
 
-use crate::{harness::HarnessMsg, models::TokenPrice};
+use crate::{
+    harness::HarnessMsg,
+    models::{ModelDef, TokenPrice},
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TokenUsageSpan {
@@ -116,7 +119,7 @@ pub struct TokenUsageLedger {
 }
 
 impl TokenUsageLedger {
-    pub fn emit_usage<F>(&self, index: usize, on_event: &mut F)
+    pub fn emit_usage<F>(&self, index: usize, model: &ModelDef, on_event: &mut F)
     where
         F: FnMut(HarnessMsg),
     {
@@ -125,6 +128,7 @@ impl TokenUsageLedger {
                 prompt: span.prompt,
                 response: span.response,
                 total: self.usage.context_tokens,
+                size: model.context_len,
                 cost: self.usage.total_cost(),
             });
         }
@@ -135,16 +139,17 @@ impl TokenUsageLedger {
         prompt_index: usize,
         response_index: usize,
         usage: &Usage,
-        pricing: Option<&TokenPrice>,
+        model: &ModelDef,
         on_event: &mut F,
     ) where
         F: FnMut(HarnessMsg) -> Option<String>,
     {
-        for span in self.record(prompt_index, response_index, usage, pricing) {
+        for span in self.record(prompt_index, response_index, usage, model.pricing.as_ref()) {
             on_event(HarnessMsg::TokenUsage {
                 prompt: span.prompt,
                 response: span.response,
                 total: self.usage.context_tokens,
+                size: model.context_len,
                 cost: self.usage.total_cost(),
             });
         }

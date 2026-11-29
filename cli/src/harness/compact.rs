@@ -89,6 +89,7 @@ impl Harness {
             prompt: None,
             response: None,
             total: self.token_usage.total_tokens(),
+            size: self.client.model().context_len,
             cost: self.token_usage.usage().total_cost(),
         });
         Ok(())

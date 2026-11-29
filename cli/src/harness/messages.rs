@@ -128,9 +128,9 @@ impl Harness {
             return;
         };
 
-        let pricing = self.client.model().pricing.as_ref();
+        let model = self.client.model();
         self.token_usage
-            .record_with_event(prompt_idx, response_idx, &usage, pricing, on_event);
+            .record_with_event(prompt_idx, response_idx, &usage, model, on_event);
     }
 
     /// Record the usage of a side request — one whose messages are not part of
@@ -140,8 +140,9 @@ impl Harness {
     where
         F: FnMut(HarnessMsg) -> Option<String>,
     {
-        let pricing = self.client.model().pricing.as_ref();
-        self.token_usage.record_side_usage(usage, pricing);
+        let model = self.client.model();
+        self.token_usage
+            .record_side_usage(usage, model.pricing.as_ref());
         on_event(HarnessMsg::TokenUsage {
             prompt: usage.prompt_tokens,
             response: usage.completion_tokens,
@@ -149,6 +150,7 @@ impl Harness {
             // conversation context. `apply_compaction` emits the new total
             // after it replaces the history.
             total: None,
+            size: model.context_len,
             cost: self.token_usage.usage().total_cost(),
         });
         self.update_session_info();

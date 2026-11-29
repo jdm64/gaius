@@ -6,7 +6,7 @@ use gaius::{
         Harness, HarnessMsg, UserRequest, compact::Compact, history_replay,
         prompt_queue::PromptQueue,
     },
-    models::TokenPrice,
+    models::{ModelDef, TokenPrice},
     rate_limit::{is_rate_limit_error, is_webc_rate_limit},
     token_usage::{TokenUsageLedger, TokenUsageSpan},
     tool_engine::ToolStatus,
@@ -25,7 +25,9 @@ use std::sync::{Arc, atomic::AtomicU32};
 fn replay_events(messages: Vec<ChatMessage>) -> Vec<HarnessMsg> {
     let mut events = Vec::new();
     let usage = TokenUsageLedger::default();
-    history_replay::replay_messages(&messages, &usage, |event| events.push(event));
+    history_replay::replay_messages(&messages, &usage, &ModelDef::default(), |event| {
+        events.push(event)
+    });
     events
 }
 
@@ -879,6 +881,36 @@ fn side_usage_accumulates_cost() {
 }
 
 #[test]
+fn replayed_usage_events_carry_the_model_context_size() {
+    let mut ledger = ledger_with_spans(vec![usage_span(0, 1, None, Some(42))]);
+    ledger.usage.context_tokens = Some(42);
+    let model = ModelDef {
+        context_len: Some(128_000),
+        ..ModelDef::default()
+    };
+    let mut events = Vec::new();
+
+    history_replay::replay_messages(&[ChatMessage::assistant("hi")], &ledger, &model, |event| {
+        events.push(event)
+    });
+
+    let usage: Vec<_> = events
+        .into_iter()
+        .filter(|event| matches!(event, HarnessMsg::TokenUsage { .. }))
+        .collect();
+    assert_eq!(
+        usage,
+        vec![HarnessMsg::TokenUsage {
+            prompt: None,
+            response: Some(42),
+            total: Some(42),
+            size: Some(128_000),
+            cost: None,
+        }]
+    );
+}
+
+#[test]
 fn harness_record_usage_emits_event_and_updates_session_info() {
     let mut harness = Harness::new_without_session(&Config::default()).unwrap();
     let mut events = Vec::new();
@@ -903,6 +935,7 @@ fn harness_record_usage_emits_event_and_updates_session_info() {
             prompt: Some(500),
             response: Some(50),
             total: None,
+            size: None,
             cost: None,
         }]
     );

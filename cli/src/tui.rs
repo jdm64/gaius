@@ -423,6 +423,7 @@ impl TuiApp {
                 response,
                 total,
                 cost,
+                ..
             } => {
                 let info = format_arrows(prompt, response);
                 self.append_token_info(info);

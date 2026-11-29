@@ -104,10 +104,25 @@ impl ProtocolV2 {
                 status,
                 ..
             } => Self::to_tool_result(call_id, result, *status),
-            HarnessMsg::DiffView(_)
-            | HarnessMsg::TokenUsage { .. }
-            | HarnessMsg::AskUser { .. }
-            | HarnessMsg::SystemMessage(_) => return None,
+            HarnessMsg::TokenUsage {
+                total, size, cost, ..
+            } => {
+                if let Some(t) = total
+                    && let Some(s) = size
+                {
+                    let usage = UsageUpdate::new(*t as u64, *s as u64);
+                    let usage = match cost {
+                        Some(cost) => usage.cost(Cost::new(*cost, "USD")),
+                        None => usage,
+                    };
+                    SessionUpdate::UsageUpdate(usage)
+                } else {
+                    return None;
+                }
+            }
+            HarnessMsg::DiffView(_) | HarnessMsg::AskUser { .. } | HarnessMsg::SystemMessage(_) => {
+                return None;
+            }
             HarnessMsg::CompactStart { msg_id, .. } => SessionUpdate::CompactionUpdate(
                 CompactionUpdate::new(msg_id.to_string()).status(CompactionStatus::InProgress),
             ),

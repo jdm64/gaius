@@ -98,6 +98,7 @@ pub enum HarnessMsg {
         prompt: Option<i32>,
         response: Option<i32>,
         total: Option<i32>,
+        size: Option<i32>,
         cost: Option<f64>,
     },
     AskUser {

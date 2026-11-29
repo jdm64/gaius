@@ -90,11 +90,26 @@ impl ProtocolV1 {
                 status,
                 ..
             } => Self::to_tool_result(call_id, result, *status),
+            HarnessMsg::TokenUsage {
+                total, size, cost, ..
+            } => {
+                if let Some(t) = total
+                    && let Some(s) = size
+                {
+                    let usage = UsageUpdate::new(*t as u64, *s as u64);
+                    let usage = match cost {
+                        Some(cost) => usage.cost(Cost::new(*cost, "USD")),
+                        None => usage,
+                    };
+                    SessionUpdate::UsageUpdate(usage)
+                } else {
+                    return None;
+                }
+            }
             HarnessMsg::QueueChanged(_)
             | HarnessMsg::TurnStarted(_)
             | HarnessMsg::TurnDuration(_)
             | HarnessMsg::DiffView(_)
-            | HarnessMsg::TokenUsage { .. }
             | HarnessMsg::AskUser { .. }
             | HarnessMsg::SystemMessage(_)
             | HarnessMsg::CompactStart { .. }

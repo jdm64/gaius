@@ -4,7 +4,7 @@ use gaius::{
     config::Config,
     harness::{Harness, HarnessSnapshot},
     input::InputMode,
-    skills::Skill,
+    skills::{Skill, SkillRepo},
     token_usage::SessionInfo,
     tui::TuiApp,
 };
@@ -27,13 +27,14 @@ fn skill(name: &str) -> Skill {
 
 #[tokio::test]
 async fn skills_command_answers_with_the_skill_list() {
-    let (actor, mut actor_rx, _) = actor();
+    let skill_count = SkillRepo::load().map_or(0, |v| v.len());
 
+    let (actor, mut actor_rx, _) = actor();
     actor.get_skills().await.unwrap();
 
     match actor_rx.replies.recv().await {
         Some(CommandReply::SkillsListed(Ok(skills))) => {
-            assert!(skills.is_empty());
+            assert_eq!(skill_count, skills.len());
         }
         other => panic!("expected a SkillsListed event, got {other:?}"),
     }
