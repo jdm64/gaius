@@ -10,6 +10,7 @@ use crate::{
         state::{PendingPrompts, SessState},
     },
     actor::{CommandReply, HarnessActorClient},
+    agents::AgentDefinition,
     config::Config,
     models::{ModelDef, Models, ReasoningEffort},
     session::Session,
@@ -30,6 +31,7 @@ pub struct ACPEngine {
     pub config: Arc<Config>,
     pub models: Vec<ModelDef>,
     pub curr_model: ModelDef,
+    pub curr_agent: String,
     pub skills: SkillIndex,
 }
 
@@ -50,6 +52,7 @@ impl ACPEngine {
             initialized: false,
             protocol,
             config,
+            curr_agent: AgentDefinition::default().name,
             models,
             curr_model: curr_model.unwrap_or_default(),
             skills: EngineSetup::skills()?,
@@ -64,6 +67,18 @@ impl ACPEngine {
         let mut skill_list: Vec<(&String, &String)> = self.skills.map.iter().collect();
         skill_list.sort_by_key(|(name, _)| *name);
         skill_list
+    }
+
+    pub fn agent_config(&self) -> (String, Vec<String>) {
+        let selected = self.curr_agent.clone();
+        let options = self
+            .config
+            .agents()
+            .all()
+            .iter()
+            .map(|agent| agent.name.clone())
+            .collect();
+        (selected, options)
     }
 
     pub fn model_config(&self) -> (String, Vec<(String, String)>) {
@@ -83,6 +98,29 @@ impl ACPEngine {
             .unwrap_or(&ReasoningEffort::Default)
             .label()
             .to_string()
+    }
+
+    pub async fn set_agent(&mut self, name: String) -> Result<(), Error> {
+        let Some(agent) = self.config.agents().find(&name) else {
+            return Err(Error::invalid_params().data(json!({
+                "configId": ConfigKey::AGENT,
+                "value": name,
+            })));
+        };
+
+        self.actor
+            .set_agent(agent.clone())
+            .await
+            .map_err(|err| Error::internal_error().data(err))?;
+
+        match self.replies.recv().await {
+            Some(CommandReply::AgentSet(Ok(name))) => {
+                self.curr_agent = name;
+                Ok(())
+            }
+            Some(CommandReply::AgentSet(Err(err))) => Err(Error::internal_error().data(err)),
+            _ => Err(Error::internal_error()),
+        }
     }
 
     pub async fn set_model(&mut self, key: String) -> Result<(), Error> {
@@ -172,6 +210,12 @@ impl ACPEngine {
         }
         let (key, value) = data.entry();
         match key.as_str() {
+            ConfigKey::AGENT => {
+                if let Err(err) = self.set_agent(value).await {
+                    resp.respond_with_error(err)?;
+                    return Ok(());
+                }
+            }
             ConfigKey::MODEL => {
                 if let Err(err) = self.set_model(value).await {
                     resp.respond_with_error(err)?;
@@ -240,6 +284,7 @@ impl ACPEngine {
         match self.replies.recv().await {
             Some(CommandReply::SessionCreated(Ok(snapshot))) => {
                 self.curr_model = snapshot.model.clone();
+                self.curr_agent = snapshot.agent_name;
                 let session_id = snapshot.session_id.clone();
                 let Some(id) = session_id.clone() else {
                     resp.respond_with_error(Error::internal_error())?;
@@ -286,6 +331,7 @@ impl ACPEngine {
             Some(CommandReply::SessionLoaded(Ok(snapshot))) => {
                 self.sess_state.set(&session_id, snapshot.proj_dir);
                 self.curr_model = snapshot.model;
+                self.curr_agent = snapshot.agent_name;
             }
             err => {
                 // TODO V1 fails with this:

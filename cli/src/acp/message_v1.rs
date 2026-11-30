@@ -31,6 +31,22 @@ pub fn abs_path(path: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
 pub struct ConfigBuilderV1;
 
 impl ConfigBuilderV1 {
+    pub fn agents(engine: &ACPEngine) -> SessionConfigOption {
+        let (selected, options) = engine.agent_config();
+        let options = options
+            .into_iter()
+            .map(|name| SessionConfigSelectOption::new(name.clone(), name))
+            .collect();
+        let options = SessionConfigSelectOptions::Ungrouped(options);
+        let select = SessionConfigSelect::new(selected, options);
+        SessionConfigOption::new(
+            ConfigKey::AGENT,
+            ConfigKey::AGENT_LABEL,
+            SessionConfigKind::Select(select),
+        )
+        .category(SessionConfigOptionCategory::Mode)
+    }
+
     pub fn models(engine: &ACPEngine) -> SessionConfigOption {
         let (selected, options) = engine.model_config();
         let options = options
@@ -66,7 +82,11 @@ impl ConfigBuilderV1 {
     }
 
     pub fn all(engine: &ACPEngine) -> Vec<SessionConfigOption> {
-        vec![Self::models(engine), Self::reasoning(engine)]
+        vec![
+            Self::agents(engine),
+            Self::models(engine),
+            Self::reasoning(engine),
+        ]
     }
 }
 

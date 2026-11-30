@@ -10,6 +10,8 @@ use url::Url;
 pub struct ConfigKey;
 
 impl ConfigKey {
+    pub const AGENT: &'static str = "agent";
+    pub const AGENT_LABEL: &'static str = "Agent";
     pub const MODEL: &'static str = "model";
     pub const MODEL_LABEL: &'static str = "Model";
     pub const REASONING: &'static str = "reasoning";

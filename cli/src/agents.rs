@@ -83,9 +83,17 @@ where
     })
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Agents {
     agents: Vec<AgentDefinition>,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            agents: hardcoded_agents(),
+        }
+    }
 }
 
 impl Agents {
