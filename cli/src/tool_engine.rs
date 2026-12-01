@@ -9,11 +9,15 @@ use crate::{
     tools::{ArgName, ToolName},
 };
 use genai::chat::Tool;
-use ignore::{Walk, WalkBuilder, overrides::OverrideBuilder};
+use ignore::{
+    Walk, WalkBuilder,
+    overrides::{Override, OverrideBuilder},
+};
 use regex::Regex;
 use serde_json::Value;
 use std::{
     cmp::Reverse,
+    collections::BinaryHeap,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
@@ -21,6 +25,9 @@ use std::{
 use tokio::process::Command;
 use url::Url;
 use websearch::{SearchOptions, providers::DuckDuckGoProvider, web_search};
+
+const FIND_LIMIT: usize = 100;
+const FIND_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -101,6 +108,12 @@ impl ToolEngine {
         ToolResult::Failure(format!("Missing required argument: {arg}"))
     }
 
+    fn non_empty_arg<'a>(args: &'a Value, arg: &str) -> Option<&'a str> {
+        args.get(arg)
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())
+    }
+
     pub fn resolve_path(&self, path: &str) -> PathBuf {
         if (path == "~" || path.starts_with("~/"))
             && let Some(home) = dirs::home_dir()
@@ -144,8 +157,8 @@ impl ToolEngine {
             Some(ToolName::Write) => self.write_tool(args),
             Some(ToolName::Edit) => self.edit_tool(args),
             Some(ToolName::Bash) => self.bash_tool(args).await,
-            Some(ToolName::Glob) => self.glob_tool(args),
-            Some(ToolName::Grep) => self.grep_tool(args),
+            Some(ToolName::Glob) => self.find_tool(args, true),
+            Some(ToolName::Grep) => self.find_tool(args, false),
             Some(ToolName::Ask) => self.ask_tool(args),
             Some(ToolName::Plan) => self.plan_tool(args),
             Some(ToolName::Skill) => self.skill_tool(args),
@@ -466,51 +479,125 @@ impl ToolEngine {
         }
     }
 
-    fn glob_tool(&self, args: &Value) -> ToolResult {
-        let pattern = match args.get(ArgName::Query).and_then(|v| v.as_str()) {
-            Some(p) => p,
-            None => return Self::required_arg(ArgName::Query),
-        };
-        let path_prefix = args
-            .get(ArgName::Path)
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        let root = self.resolve_path(path_prefix);
+    fn find_tool(&self, args: &Value, is_glob: bool) -> ToolResult {
+        let path_str = Self::non_empty_arg(args, ArgName::Path).unwrap_or_default();
+        let file_pattern = Self::non_empty_arg(args, ArgName::FilePattern);
+        let text_pattern = Self::non_empty_arg(args, ArgName::TextPattern);
 
-        let walker = match Self::create_file_walker(&root, Some(pattern)) {
-            Ok(walker) => walker,
+        if is_glob && file_pattern.is_none() {
+            return Self::required_arg(ArgName::FilePattern);
+        } else if file_pattern.is_none() && text_pattern.is_none() {
+            return Self::required_arg(&format!(
+                "{} or {}",
+                ArgName::FilePattern,
+                ArgName::TextPattern
+            ));
+        }
+
+        let root = self.resolve_path(path_str);
+        if !root.exists() {
+            return ToolResult::Error(format!("path does not exist: {}", path_str));
+        }
+        if root.is_file() && file_pattern.is_some() {
+            return ToolResult::Error(format!(
+                "{} cannot be used when path is a file",
+                ArgName::FilePattern
+            ));
+        }
+
+        let regex = match text_pattern.map(Regex::new).transpose() {
+            Ok(regex) => regex,
+            Err(error) => return ToolResult::Error(format!("Error compiling regex: {error}")),
+        };
+        let (walker, overrides) = match Self::create_file_walker(&root, file_pattern) {
+            Ok(result) => result,
             Err(error) => return error,
         };
-        let mut hits: Vec<(SystemTime, PathBuf)> = Vec::new();
+
+        let cap = FIND_LIMIT + 1;
         let mut timed_out = false;
-        let start = Instant::now();
+        let mut matches: BinaryHeap<Reverse<(SystemTime, PathBuf)>> = BinaryHeap::new();
+        let mut matches_truncated = false;
+        let mut text_results = Vec::new();
+        let deadline = Instant::now() + FIND_TIMEOUT;
+
         for entry in walker {
-            if start.elapsed() >= Duration::from_secs(10) {
+            if Instant::now() >= deadline {
                 timed_out = true;
                 break;
             }
             let Ok(entry) = entry else { continue };
-            if !entry
-                .file_type()
-                .is_some_and(|file_type| file_type.is_file())
-            {
+            let file_type = entry.file_type();
+            let is_file = file_type.is_some_and(|kind| kind.is_file());
+            let is_dir = file_type.is_some_and(|kind| kind.is_dir());
+            if entry.path() == root.as_path() && is_dir {
                 continue;
             }
-            let modified = entry
-                .metadata()
-                .ok()
-                .and_then(|metadata| metadata.modified().ok())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            hits.push((modified, entry.into_path()));
+
+            if let Some(regex) = &regex
+                && is_file
+            {
+                let path = entry.into_path();
+                self.grep_file(
+                    &path,
+                    regex,
+                    &mut text_results,
+                    cap,
+                    deadline,
+                    &mut timed_out,
+                );
+                if timed_out || text_results.len() >= cap {
+                    break;
+                }
+            } else {
+                let matches_pattern = match &overrides {
+                    Some(overrides) => overrides.matched(entry.path(), is_dir).is_whitelist(),
+                    None => true,
+                };
+                if !matches_pattern {
+                    continue;
+                }
+                let modified = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|metadata| metadata.modified().ok())
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                if matches.len() >= FIND_LIMIT {
+                    if matches
+                        .peek()
+                        .is_some_and(|Reverse((oldest, _))| modified.cmp(oldest).is_le())
+                    {
+                        matches_truncated = true;
+                        continue;
+                    }
+                    matches.pop();
+                    matches_truncated = true;
+                }
+                matches.push(Reverse((modified, entry.into_path())));
+            }
         }
 
-        hits.sort_by_key(|i| Reverse(i.0));
-        const LIMIT: usize = 100;
-        let truncated = timed_out || hits.len() > LIMIT;
-        hits.truncate(LIMIT);
-        let mut results: Vec<String> = hits
+        let warning = |unit: &str| {
+            format!(
+                "[Warning: results were limited to {FIND_LIMIT} {unit} or 10 seconds. Please provide a more specific search pattern.]"
+            )
+        };
+
+        if regex.is_some() {
+            let truncated = timed_out || text_results.len() > FIND_LIMIT;
+            text_results.truncate(FIND_LIMIT);
+            if truncated {
+                text_results.push(warning("matches"));
+            }
+            return ToolResult::Text(text_results.join("\n"));
+        }
+
+        let truncated = timed_out || matches_truncated;
+        let mut newest = matches.into_vec();
+        newest.sort_by_key(|item| Reverse(item.0.0));
+        let mut results: Vec<String> = newest
             .into_iter()
-            .map(|(_, path)| {
+            .map(|Reverse((_, path))| {
                 path.strip_prefix(&self.proj_dir)
                     .unwrap_or(&path)
                     .to_string_lossy()
@@ -518,10 +605,7 @@ impl ToolEngine {
             })
             .collect();
         if truncated {
-            results.push(
-                "[Warning: glob results were limited to 100 files or 10 seconds. Please provide a more specific search pattern.]"
-                    .to_string(),
-            );
+            results.push(warning("entries"));
         }
         ToolResult::Text(results.join("\n"))
     }
@@ -554,45 +638,27 @@ impl ToolEngine {
         ToolResult::Text("Plan created".to_string())
     }
 
-    fn grep_tool(&self, args: &Value) -> ToolResult {
-        let pattern_str = match args.get(ArgName::Query).and_then(|v| v.as_str()) {
-            Some(p) => p,
-            None => return Self::required_arg(ArgName::Query),
-        };
-        let path_str = args
-            .get(ArgName::Path)
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        let include_pattern = args.get(ArgName::FilePattern).and_then(|v| v.as_str());
-        let recursive = args
-            .get(ArgName::Recursive)
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let full_path = self.resolve_path(path_str);
-        let regex = match Regex::new(pattern_str) {
-            Ok(r) => r,
-            Err(e) => return ToolResult::Error(format!("Error compiling regex: {}", e)),
-        };
-        let mut results = Vec::new();
-        if !full_path.exists() {
-            return ToolResult::Error(format!("path does not exist: {}", path_str));
-        }
-        if full_path.is_file() {
-            self.grep_file(&full_path, &regex, &mut results);
-        } else if recursive {
-            self.grep_directory(&full_path, &regex, include_pattern, &mut results);
-        } else {
-            return ToolResult::Error("path is a directory but recursive is false".to_string());
-        }
-        ToolResult::Text(results.join("\n"))
-    }
-
-    fn grep_file(&self, path: &Path, regex: &Regex, results: &mut Vec<String>) {
+    fn grep_file(
+        &self,
+        path: &Path,
+        regex: &Regex,
+        results: &mut Vec<String>,
+        cap: usize,
+        deadline: Instant,
+        timed_out: &mut bool,
+    ) {
         let content = match std::fs::read_to_string(path) {
             Ok(c) => c,
             Err(_) => return,
         };
         for (line_num, line) in content.lines().enumerate() {
+            if Instant::now() >= deadline {
+                *timed_out = true;
+                break;
+            }
+            if results.len() >= cap {
+                break;
+            }
             if regex.is_match(line) {
                 let display_path = path.strip_prefix(&self.proj_dir).unwrap_or(path);
                 results.push(format!(
@@ -605,27 +671,10 @@ impl ToolEngine {
         }
     }
 
-    fn grep_directory(
-        &self,
-        dir: &Path,
-        regex: &Regex,
-        include_pattern: Option<&str>,
-        results: &mut Vec<String>,
-    ) {
-        let Ok(walker) = Self::create_file_walker(dir, include_pattern) else {
-            return;
-        };
-        for entry in walker.filter_map(Result::ok) {
-            if entry
-                .file_type()
-                .is_some_and(|file_type| file_type.is_file())
-            {
-                self.grep_file(entry.path(), regex, results);
-            }
-        }
-    }
-
-    fn create_file_walker(path: &Path, pattern: Option<&str>) -> Result<Walk, ToolResult> {
+    fn create_file_walker(
+        path: &Path,
+        pattern: Option<&str>,
+    ) -> Result<(Walk, Option<Override>), ToolResult> {
         let overrides = if let Some(pattern) = pattern {
             let mut builder = OverrideBuilder::new(path);
             if let Err(e) = builder.add(pattern) {
@@ -640,16 +689,19 @@ impl ToolEngine {
         };
 
         let mut builder = WalkBuilder::new(path);
-        if let Some(overrides) = overrides {
-            builder.overrides(overrides);
+        if let Some(overrides) = &overrides {
+            builder.overrides(overrides.clone());
         }
-        Ok(builder
-            .hidden(true)
-            .git_ignore(true)
-            .git_global(true)
-            .git_exclude(true)
-            .require_git(false)
-            .follow_links(false)
-            .build())
+        Ok((
+            builder
+                .hidden(true)
+                .git_ignore(true)
+                .git_global(true)
+                .git_exclude(true)
+                .require_git(false)
+                .follow_links(false)
+                .build(),
+            overrides,
+        ))
     }
 }

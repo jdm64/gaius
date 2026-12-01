@@ -5,7 +5,11 @@ use gaius::{
     tools::ToolName::{self},
 };
 use serde_json::json;
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    path::PathBuf,
+    sync::OnceLock,
+    time::{Duration, SystemTime},
+};
 use tokio::sync::Mutex;
 
 #[test]
@@ -176,7 +180,10 @@ async fn glob_returns_relative_paths() {
         30000,
         60,
     )
-    .execute("glob", &json!({ "query": "*.txt", "path": "nested" }))
+    .execute(
+        "glob",
+        &json!({ "file_pattern": "*.txt", "path": "nested" }),
+    )
     .await;
 
     std::env::set_current_dir(original_dir).unwrap();
@@ -205,7 +212,7 @@ async fn grep_returns_relative_paths() {
     )
     .execute(
         "grep",
-        &json!({ "query": "match", "path": "nested/sample.txt" }),
+        &json!({ "text_pattern": "match", "path": "nested/sample.txt" }),
     )
     .await;
 
@@ -213,8 +220,303 @@ async fn grep_returns_relative_paths() {
     let _ = std::fs::remove_dir_all(&dir);
     match result {
         ToolResult::Text(text) => assert_eq!(text, "nested/sample.txt:1: match this"),
-        other => panic!("Expected relative grep result, got: {other:?}"),
+        other => panic!("Expected relative find/grep result, got: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn grep_requires_a_search_pattern() {
+    let engine = ToolEngine::new(
+        SkillRepo::default(),
+        std::env::current_dir().unwrap(),
+        30000,
+        60,
+    );
+    let result = engine.execute("grep", &json!({ "path": "." })).await;
+
+    assert!(matches!(
+        result,
+        ToolResult::Failure(message) if message.contains("file_pattern or text_pattern")
+    ));
+}
+
+#[tokio::test]
+async fn glob_defaults_to_workspace_when_path_is_omitted() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-default-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("sample.rs"), "content").unwrap();
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let result = engine
+        .execute("glob", &json!({ "file_pattern": "*.rs" }))
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    match result {
+        ToolResult::Text(text) => assert_eq!(text, "sample.rs"),
+        other => panic!("Expected workspace-relative result, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn glob_rejects_file_pattern_for_file_path() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-file-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("sample.txt"), "content").unwrap();
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let result = engine
+        .execute(
+            "glob",
+            &json!({ "path": "sample.txt", "file_pattern": "*.txt" }),
+        )
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(matches!(
+        result,
+        ToolResult::Error(message) if message.contains("path is a file")
+    ));
+}
+
+#[tokio::test]
+async fn glob_file_pattern_filters_directories() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-dirs-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("nested/inner")).unwrap();
+    std::fs::create_dir_all(dir.join("nested/other")).unwrap();
+    std::fs::write(dir.join("nested/a.rs"), "alpha").unwrap();
+    std::fs::write(dir.join("nested/b.txt"), "beta").unwrap();
+    std::fs::write(dir.join("nested/inner/c.rs"), "gamma").unwrap();
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let result = engine
+        .execute("glob", &json!({ "path": "nested", "file_pattern": "*.rs" }))
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    match result {
+        ToolResult::Text(text) => {
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 2);
+            assert!(lines.contains(&"nested/a.rs"));
+            assert!(lines.contains(&"nested/inner/c.rs"));
+        }
+        other => panic!("Expected filtered find results, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn glob_file_pattern_matches_directory_names() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-dir-name-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("nested/inner")).unwrap();
+    std::fs::write(dir.join("nested/inner/c.rs"), "gamma").unwrap();
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let result = engine
+        .execute(
+            "glob",
+            &json!({ "path": "nested", "file_pattern": "inner" }),
+        )
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    match result {
+        ToolResult::Text(text) => assert_eq!(text, "nested/inner"),
+        other => panic!("Expected matching directory, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn grep_limits_text_results() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-limit-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("sample.txt"), "hit\n".repeat(150)).unwrap();
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let result = engine
+        .execute(
+            "grep",
+            &json!({ "path": "sample.txt", "text_pattern": "hit" }),
+        )
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    match result {
+        ToolResult::Text(text) => {
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 101);
+            assert_eq!(lines[0], "sample.txt:1: hit");
+            assert!(lines[100].contains("[Warning: results were limited to 100 matches"));
+        }
+        other => panic!("Expected limited find results, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn grep_treats_empty_patterns_as_absent() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-empty-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("sample.txt"), "needle\n").unwrap();
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let none = engine
+        .execute("grep", &json!({ "file_pattern": "", "text_pattern": "" }))
+        .await;
+    let glob = engine
+        .execute(
+            "grep",
+            &json!({ "file_pattern": "*.txt", "text_pattern": "" }),
+        )
+        .await;
+    let text = engine
+        .execute(
+            "grep",
+            &json!({ "file_pattern": "", "text_pattern": "needle" }),
+        )
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(matches!(
+        none,
+        ToolResult::Failure(message) if message.contains("file_pattern or text_pattern")
+    ));
+    assert!(matches!(glob, ToolResult::Text(value) if value == "sample.txt"));
+    assert!(matches!(text, ToolResult::Text(value) if value == "sample.txt:1: needle"));
+}
+
+#[tokio::test]
+async fn grep_combines_file_and_text_patterns() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-combined-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src/nested")).unwrap();
+    std::fs::write(dir.join("src/a.rs"), "needle\n").unwrap();
+    std::fs::write(dir.join("src/b.txt"), "needle\n").unwrap();
+    std::fs::write(dir.join("src/nested/c.rs"), "needle\n").unwrap();
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let result = engine
+        .execute(
+            "grep",
+            &json!({ "file_pattern": "*.rs", "text_pattern": "needle" }),
+        )
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    match result {
+        ToolResult::Text(text) => {
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 2);
+            assert!(lines.contains(&"src/a.rs:1: needle"));
+            assert!(lines.contains(&"src/nested/c.rs:1: needle"));
+        }
+        other => panic!("Expected filtered find results, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn find_rejects_invalid_patterns() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-invalid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let glob = engine
+        .execute("glob", &json!({ "file_pattern": "[" }))
+        .await;
+    let text = engine
+        .execute("grep", &json!({ "text_pattern": "[" }))
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(matches!(
+        glob,
+        ToolResult::Error(message) if message.contains("Error in glob pattern")
+    ));
+    assert!(matches!(
+        text,
+        ToolResult::Error(message) if message.contains("Error compiling regex")
+    ));
+}
+
+#[tokio::test]
+async fn glob_limits_results() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-limit-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..150 {
+        std::fs::write(dir.join(format!("file_{i:03}.txt")), "").unwrap();
+    }
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let result = engine
+        .execute("glob", &json!({ "file_pattern": "*.txt" }))
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    match result {
+        ToolResult::Text(text) => {
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 101);
+            assert!(lines[100].contains("[Warning: results were limited to 100 entries"));
+        }
+        other => panic!("Expected limited find results, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn glob_keeps_newest_entries_when_limited() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-newest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..105 {
+        let file = std::fs::File::create(dir.join(format!("file_{i:03}.txt"))).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(i))
+            .unwrap();
+    }
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let result = engine
+        .execute("glob", &json!({ "file_pattern": "*.txt" }))
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    match result {
+        ToolResult::Text(text) => {
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 101);
+            assert_eq!(lines[0], "file_104.txt");
+            assert_eq!(lines[99], "file_005.txt");
+            assert!(!lines.contains(&"file_004.txt"));
+        }
+        other => panic!("Expected limited find results, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn glob_rejects_missing_path() {
+    let dir = std::env::temp_dir().join(format!("gaius-find-missing-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
+    let result = engine
+        .execute(
+            "glob",
+            &json!({ "path": "missing", "file_pattern": "*.rs" }),
+        )
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(matches!(
+        result,
+        ToolResult::Error(message) if message.contains("path does not exist")
+    ));
 }
 
 fn cwd_lock() -> &'static Mutex<()> {

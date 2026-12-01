@@ -14,6 +14,7 @@ impl ArgName {
     pub const Content: &'static str = "content";
     pub const FilePath: &'static str = "file_path";
     pub const FilePattern: &'static str = "file_pattern";
+    pub const TextPattern: &'static str = "text_pattern";
     pub const MaxLines: &'static str = "max_lines";
     pub const MaxResults: &'static str = "max_results";
     pub const Name: &'static str = "name";
@@ -25,7 +26,6 @@ impl ArgName {
     pub const Plan: &'static str = "plan";
     pub const Query: &'static str = "query";
     pub const Question: &'static str = "question";
-    pub const Recursive: &'static str = "recursive";
     pub const ReplaceAll: &'static str = "replace_all";
     pub const StartLine: &'static str = "start_line";
     pub const Url: &'static str = "url";
@@ -96,8 +96,8 @@ impl ToolName {
             ToolName::Write => &[ArgName::FilePath, ArgName::Overwrite],
             ToolName::Edit => &[ArgName::FilePath],
             ToolName::Bash => &[ArgName::Command],
-            ToolName::Glob => &[ArgName::Path, ArgName::Query],
-            ToolName::Grep => &[ArgName::Path, ArgName::FilePattern, ArgName::Query],
+            ToolName::Glob => &[ArgName::Path, ArgName::FilePattern],
+            ToolName::Grep => &[ArgName::Path, ArgName::FilePattern, ArgName::TextPattern],
             ToolName::Ask => &[ArgName::Question],
             ToolName::Plan => &[],
             ToolName::Skill => &[ArgName::Name],
@@ -208,44 +208,40 @@ impl ToolName {
                     "required": [ArgName::Command]
                 })),
             ToolName::Glob => Tool::new(self.as_str())
-                .with_description(format!("Find files matching glob; Requires {}", ArgName::Query))
+                .with_description(format!("Find files matching glob; Requires {}", ArgName::FilePattern))
                 .with_schema(json!({
                     "type": "object",
                     "properties": {
-                        ArgName::Query: {
-                            "type": "string",
-                            "description": "Glob pattern (e.g. '**/*.rs')"
-                        },
                         ArgName::Path: {
                             "type": "string",
-                            "description": "Directory to search in (default: current directory)"
-                        }
-                    },
-                    "required": [ArgName::Query]
-                })),
-            ToolName::Grep => Tool::new(self.as_str())
-                .with_description(format!("Search file contents with regular expression; Requires {}", ArgName::Query))
-                .with_schema(json!({
-                    "type": "object",
-                    "properties": {
-                        ArgName::Query: {
-                            "type": "string",
-                            "description": "Regex to search for"
-                        },
-                        ArgName::Path: {
-                            "type": "string",
-                            "description": "File or directory to search (default: current directory)"
+                            "description": "Directory to search in (default: current workspace)"
                         },
                         ArgName::FilePattern: {
                             "type": "string",
-                            "description": "Glob filter (e.g. '*.rs')"
+                            "description": "Glob pattern for file or directory names (e.g. '**/*.rs')"
                         },
-                        ArgName::Recursive: {
-                            "type": "boolean",
-                            "description": "Search subdirectories (default: true)"
+                    },
+                    "required": [ArgName::FilePattern]
+                })),
+            ToolName::Grep => Tool::new(self.as_str())
+                .with_description(format!("Search file contents with regular expression; Requires {}", ArgName::TextPattern))
+                .with_schema(json!({
+                    "type": "object",
+                    "properties": {
+                        ArgName::Path: {
+                            "type": "string",
+                            "description": "File or directory to search (default: current workspace)"
+                        },
+                        ArgName::FilePattern: {
+                            "type": "string",
+                            "description": "Glob pattern for file or directory names (e.g. '**/*.rs')"
+                        },
+                        ArgName::TextPattern: {
+                            "type": "string",
+                            "description": "Regular expression to search file contents"
                         }
                     },
-                    "required": [ArgName::Query]
+                    "required": [ArgName::TextPattern]
                 })),
             ToolName::Skill => Tool::new(self.as_str())
                 .with_description("Load skill instructions")
