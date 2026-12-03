@@ -67,11 +67,17 @@ gaius --prompt-file prompt.txt
 # Continue a saved session
 gaius --session <session-id>
 
+# Run the config file setup (overwrites existing file)
+gaius setup
+
 # OAuth login to Codex or Grok
 gaius login <provider>
 
 # Check and download a newer version
 gaius upgrade
+
+# Run in Agent Client Protocol (ACP) mode over stdio to connect to an ACP client
+gaius acp
 
 # Show help
 gaius --help
@@ -126,8 +132,8 @@ prompt  = "You are a helpful coding assistant..."
 
 # Optional section to enable/disable tools
 [tools]
-include="bash,edit_file,read_file"
-exclude="read_file"
+include="bash,edit,read"
+exclude="read"
 ```
 
 ## Runtime data
