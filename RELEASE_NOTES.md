@@ -1,3 +1,18 @@
+## v0.7.0
+
+### New features
+- Added `--skill <NAME>` to run a skill directly from the command line.
+- Expanded ACP support:
+  - Expose agents as selectable modes and skills as available commands.
+  - Report token usage, and add `/info` and `/models-refresh` commands.
+  - Support `--sess-dir` when running the ACP server to save session files to a custom directory.
+  - Handle terminal authentication requests by forwarding ACP setup requests to `gaius setup`.
+  - Implemented `ask` tool as ACP elicitation and include optional `Details` field.
+
+### Improvements
+- Consolidated the `glob` and `grep` tools on a shared internal file-search implementation.
+- Fixed issue where user prompts were duplicated in live ACP sessions.
+
 ## v0.6.0
 
 ### New features
