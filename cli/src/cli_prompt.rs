@@ -15,21 +15,27 @@ use std::{
 };
 
 pub struct CliPrompt {
-    init_prompt: Option<String>,
+    init_request: Option<UserRequest>,
     harness: Harness,
 }
 
 impl CliPrompt {
-    pub fn new(init_prompt: Option<String>, harness: Harness) -> Self {
+    pub fn new(init_request: Option<UserRequest>, harness: Harness) -> Self {
         CliPrompt {
-            init_prompt,
+            init_request,
             harness,
         }
     }
 
     pub async fn run(&mut self) -> Result<HarnessSnapshot, Box<dyn Error>> {
-        if let Some(prompt) = self.init_prompt.clone() {
-            self.run_turn(prompt).await?;
+        if let Some(mut request) = self.init_request.clone() {
+            let msg_id = self.harness.next_msg_id();
+            match &mut request {
+                UserRequest::Prompt { msg_id: id, .. } | UserRequest::Skill { msg_id: id, .. } => {
+                    *id = msg_id;
+                }
+            }
+            self.run_request(request).await?;
         } else {
             loop {
                 let input = Self::get_input("user> ")?;
@@ -43,10 +49,14 @@ impl CliPrompt {
         Ok(self.harness.snapshot())
     }
 
-    pub async fn run_turn(&mut self, prompt: String) -> Result<(), Box<dyn Error>> {
-        let mut agent_started = false;
+    async fn run_turn(&mut self, prompt: String) -> Result<(), Box<dyn Error>> {
         let msg_id = self.harness.next_msg_id();
-        let request = UserRequest::Prompt { msg_id, prompt };
+        self.run_request(UserRequest::Prompt { msg_id, prompt })
+            .await
+    }
+
+    async fn run_request(&mut self, request: UserRequest) -> Result<(), Box<dyn Error>> {
+        let mut agent_started = false;
         self.harness
             .run_turn(request, |event| match event {
                 HarnessMsg::UserPrompt { content: text, .. } => {

@@ -9,6 +9,7 @@ use gaius::{
     cli_prompt::CliPrompt,
     config::Config,
     dirs::Dirs,
+    harness::UserRequest,
     harness::{Harness, HarnessSnapshot},
     models::{ModelDef, Models},
     session::Session,
@@ -21,7 +22,7 @@ use std::{convert::Infallible, error::Error, path::PathBuf, process};
 struct Args {
     command: Option<Command>,
     cli_mode: bool,
-    prompt: Option<String>,
+    request: Option<UserRequest>,
     session_id: Option<String>,
     sess_dir: Option<PathBuf>,
     agent: Option<String>,
@@ -83,7 +84,7 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
         return Ok(Args {
             command: Some(command),
             cli_mode: false,
-            prompt: None,
+            request: None,
             session_id: None,
             sess_dir,
             agent: None,
@@ -103,6 +104,7 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
 
     let cli_mode = pargs.contains("--cli");
     let prompt_mode = pargs.contains("--prompt");
+    let skill_mode = pargs.contains("--skill");
     let prompt_file = pargs.opt_value_from_os_str("--prompt-file", |path| {
         Ok::<PathBuf, Infallible>(PathBuf::from(path))
     })?;
@@ -113,6 +115,7 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
     let specified_modes: Vec<&str> = [
         ("--cli", cli_mode),
         ("--prompt", prompt_mode),
+        ("--skill", skill_mode),
         ("--prompt-file", prompt_file.is_some()),
     ]
     .into_iter()
@@ -123,14 +126,29 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
         return Err(format!("{} are mutually exclusive", specified_modes.join(", ")).into());
     }
 
-    if (agent.is_some() || model.is_some()) && !(cli_mode || prompt_mode || prompt_file.is_some()) {
-        return Err("--agent and --model require --cli, --prompt, or --prompt-file".into());
+    if (agent.is_some() || model.is_some())
+        && !(cli_mode || prompt_mode || skill_mode || prompt_file.is_some())
+    {
+        return Err(
+            "--agent and --model require --cli, --prompt, --skill, or --prompt-file".into(),
+        );
     }
 
-    let prompt = if prompt_mode {
-        Some(pargs.free_from_str()?)
+    let request = if prompt_mode {
+        Some(UserRequest::Prompt {
+            msg_id: 0,
+            prompt: pargs.free_from_str()?,
+        })
+    } else if skill_mode {
+        Some(UserRequest::Skill {
+            msg_id: 0,
+            name: pargs.free_from_str()?,
+        })
     } else if let Some(path) = prompt_file {
-        Some(std::fs::read_to_string(path)?)
+        Some(UserRequest::Prompt {
+            msg_id: 0,
+            prompt: std::fs::read_to_string(path)?,
+        })
     } else {
         None
     };
@@ -143,7 +161,7 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
     Ok(Args {
         command: None,
         cli_mode,
-        prompt,
+        request,
         session_id,
         sess_dir,
         agent,
@@ -165,6 +183,7 @@ fn print_help() {
     println!("  --cli                 Enter simple interactive mode");
     println!("  --prompt \"<PROMPT>\"   Run one prompt from quoted argument and exit");
     println!("  --prompt-file <PATH>  Run one prompt read from file and exit");
+    println!("  --skill <NAME>        Run one skill and exit");
     println!();
     println!("  --agent <NAME>        Agent to use (default: basic)");
     println!(
@@ -232,7 +251,7 @@ async fn cli_mode(
     };
     harness.set_model(model).await?;
 
-    CliPrompt::new(args.prompt.clone(), harness).run().await
+    CliPrompt::new(args.request.clone(), harness).run().await
 }
 
 async fn tui_mode(
@@ -271,14 +290,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut config = Config::new();
     config.load(true).await?;
 
-    let harness = if args.prompt.is_some() && args.session_id.is_none() {
+    let harness = if args.request.is_some() && args.session_id.is_none() {
         Harness::new_without_session(&config)?
     } else {
         Harness::new(&config, args.session_id.clone())?
     };
 
     let models_cache = Models::list(&config).await?;
-    let cli_path = args.cli_mode || args.prompt.is_some();
+    let cli_path = args.cli_mode || args.request.is_some();
     let snapshot = if cli_path {
         cli_mode(harness, config, models_cache, args).await?
     } else {
