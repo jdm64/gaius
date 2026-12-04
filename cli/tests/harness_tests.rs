@@ -67,9 +67,10 @@ fn replay_reasoning_content_before_assistant_text() {
 }
 
 #[test]
-fn replay_thought_signature_before_assistant_text() {
+fn dont_replay_thought_signatures() {
     let events = replay_events(vec![ChatMessage::assistant(vec![
         ContentPart::ThoughtSignature("signed thought".to_string()),
+        ContentPart::ReasoningContent("reasoning content".to_string()),
         ContentPart::Text("visible".to_string()),
     ])]);
 
@@ -78,7 +79,7 @@ fn replay_thought_signature_before_assistant_text() {
         vec![
             HarnessMsg::Thinking {
                 msg_id: 0,
-                content: "signed thought".to_string()
+                content: "reasoning content".to_string()
             },
             HarnessMsg::AgentMessage {
                 msg_id: 1,

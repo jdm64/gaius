@@ -275,15 +275,7 @@ impl Harness {
                 }
                 false
             }
-            ChatStreamEvent::ThoughtSignatureChunk(chunk) => {
-                if !chunk.content.is_empty() {
-                    on_event(HarnessMsg::ThinkingChunk {
-                        msg_id: thinking_msg_id,
-                        content: chunk.content,
-                    });
-                }
-                false
-            }
+            ChatStreamEvent::ThoughtSignatureChunk(_) => false,
             ChatStreamEvent::End(end) => {
                 *stream_end = Some(end);
                 false

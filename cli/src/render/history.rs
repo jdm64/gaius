@@ -168,7 +168,7 @@ impl Render {
             TuiMessage::Thinking(text) => {
                 if !prefs.thinking {
                     return vec![
-                        Line::from(format!("Thinking... {}", text.len()))
+                        Line::from(Self::thinking_summary(text, text_width))
                             .style(self.theme.thinking_style()),
                     ];
                 }
@@ -242,6 +242,35 @@ impl Render {
             }
             TuiMessage::Padding => vec![Line::from("")],
         }
+    }
+
+    fn thinking_summary(text: &str, text_width: u16) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let chars_len = chars.len();
+        let width = text_width as usize;
+        if chars_len <= width {
+            return chars
+                .into_iter()
+                .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                .collect();
+        }
+
+        // Reserve enough room for the truncation marker while accounting for the
+        // number of characters that will remain hidden.
+        for shown in (0..=width.min(chars_len)).rev() {
+            let remaining = chars_len - shown;
+            let suffix = format!("...{remaining}");
+            if shown + suffix.chars().count() <= width {
+                let prefix: String = chars[..shown]
+                    .iter()
+                    .map(|&c| if c == '\n' || c == '\r' { ' ' } else { c })
+                    .collect();
+                return format!("{prefix}{suffix}");
+            }
+        }
+
+        // A very narrow terminal may not have room for the complete marker.
+        format!("...{}", chars.len()).chars().take(width).collect()
     }
 
     fn render_markdown(text: &str, width: Option<u16>, style: Option<Style>) -> Vec<Line<'static>> {

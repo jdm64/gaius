@@ -151,10 +151,7 @@ pub fn replay_messages<F>(
                 // Emit any stored thinking/reasoning content first
                 for part in message.content.parts() {
                     match part {
-                        ContentPart::ThoughtSignature(text)
-                        | ContentPart::ReasoningContent(text)
-                            if !text.is_empty() =>
-                        {
+                        ContentPart::ReasoningContent(text) if !text.is_empty() => {
                             on_event(HarnessMsg::Thinking {
                                 msg_id: next_msg_id(),
                                 content: text.clone(),
