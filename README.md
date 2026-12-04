@@ -185,7 +185,7 @@ Gaius provides built-in tools that the agent can use during conversations:
 | `bash` | Run command with bash -c in the workspace |
 | `glob` | Find files matching glob |
 | `grep` | Search file contents with regular expression |
-| `question` | Ask user a question, optionally with choices |
+| `ask` | Ask user a question, optionally with choices |
 | `plan` | Create or update task plan |
 | `skill` | Load skill instructions |
 | `webfetch` | Fetch URL as Markdown |
