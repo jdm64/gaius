@@ -119,6 +119,12 @@ id       = "openai/gpt-5.5"
 [tools]
 max_output = 30000
 max_output_split = 60
+
+# Set if you need to load skills from other locations.
+# By default ~/.agents/skills and .agents/skills are loaded
+[skills]
+global_dirs = ["~/.claude/skills"]
+project_dirs = [".claude/skills"]
 ```
 
 ### Agent definitions

@@ -8,7 +8,6 @@ use crate::{
     config::Config,
     harness::Harness,
     models::{ModelDef, Models},
-    skills::SkillIndex,
 };
 use agent_client_protocol::Error;
 use core::error::Error as CoreError;
@@ -48,9 +47,5 @@ impl EngineSetup {
         Self::actor_internal(model, config)
             .await
             .map_err(|err| Error::internal_error().data(err.to_string()))
-    }
-
-    pub fn skills() -> Result<SkillIndex, Error> {
-        SkillIndex::load().map_err(|err| Error::internal_error().data(err.to_string()))
     }
 }

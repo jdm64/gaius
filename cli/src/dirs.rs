@@ -38,8 +38,14 @@ impl Dirs {
         Ok(Self::config_dir()?.join("config.toml"))
     }
 
-    pub fn skills_dir() -> Result<PathBuf, Box<dyn Error>> {
-        Ok(Self::config_dir()?.join("skills"))
+    pub fn skills_dir() -> Result<Vec<PathBuf>, Box<dyn Error>> {
+        let mut global_dirs = vec![];
+        global_dirs.push(Self::config_dir()?.join("skills"));
+        if let Some(home) = dirs::home_dir() {
+            global_dirs.push(home.join(".agents/skills"));
+        }
+
+        Ok(global_dirs)
     }
 
     pub fn display_prefs_file() -> Result<PathBuf, Box<dyn Error>> {

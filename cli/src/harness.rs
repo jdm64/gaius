@@ -139,6 +139,7 @@ pub struct Harness {
     turn_start: Option<u64>,
     prompt_queue: PromptQueue,
     msg_id_counter: Arc<AtomicU32>,
+    config: Config,
 }
 
 impl Harness {
@@ -164,7 +165,7 @@ impl Harness {
         };
         let session_file = session.load()?;
 
-        let skill_repo = SkillRepo::load().unwrap_or_else(|e| {
+        let skill_repo = SkillRepo::load(&session_file.proj_dir, config).unwrap_or_else(|e| {
             eprintln!("Warning: Failed to load skills: {}", e);
             SkillRepo::default()
         });
@@ -196,6 +197,7 @@ impl Harness {
             turn_start: None,
             prompt_queue: PromptQueue::new(msg_id_counter.clone()),
             msg_id_counter,
+            config: config.clone(),
         };
 
         harness.build_sys_prompt();
@@ -242,7 +244,7 @@ impl Harness {
         self.history.tools = Some(self.tool_engine.build_tools(self.plan_mode, tool_filter));
         self.history.system = self
             .client
-            .sys_prompt(&self.tool_engine.skill_repo, self.plan_mode);
+            .sys_prompt(self.tool_engine.skills_repo(), self.plan_mode);
     }
 
     pub fn is_cancel(&self) -> bool {
@@ -308,7 +310,8 @@ impl Harness {
     pub fn reload_session(&mut self) -> Result<(), Box<dyn Error>> {
         self.msg_id_counter.store(0, Ordering::Relaxed);
         let session_file = self.session.load()?;
-        self.tool_engine.proj_dir = session_file.proj_dir;
+        self.tool_engine
+            .set_proj(session_file.proj_dir, &self.config);
         self.history = ChatRequest::new(session_file.messages);
         self.token_usage = session_file.token_usage;
         self.last_plan_content = None;
@@ -347,21 +350,20 @@ impl Harness {
     }
 
     pub fn list_skills(&self) -> Vec<Skill> {
-        self.tool_engine.skill_repo.list()
+        self.tool_engine.list_skills()
     }
 
     pub fn reload_skills(&mut self) -> Vec<Skill> {
-        if let Ok(new_repo) = SkillRepo::load() {
-            self.tool_engine.skill_repo = new_repo;
-            self.build_sys_prompt();
-        }
+        self.tool_engine.reload_skills(&self.config);
+        self.build_sys_prompt();
+
         self.list_skills()
     }
 
     pub fn snapshot(&self) -> HarnessSnapshot {
         HarnessSnapshot {
             session_id: self.session_id(),
-            proj_dir: self.tool_engine.proj_dir.clone(),
+            proj_dir: self.session.proj.clone(),
             has_history: !self.history().messages.is_empty(),
             model: self.client.model().clone(),
             agent_name: self.client.agent().name.to_string(),
@@ -396,7 +398,7 @@ impl Harness {
 
     pub fn save_history(&mut self) -> Result<(), Box<dyn Error>> {
         let session_file = SessionFileRef {
-            proj_dir: &self.tool_engine.proj_dir,
+            proj_dir: &self.session.proj,
             messages: &self.history.messages,
             token_usage: &self.token_usage,
         };

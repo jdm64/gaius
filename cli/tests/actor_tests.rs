@@ -1,3 +1,5 @@
+use std::env;
+
 use gaius::{
     actor::{CommandReply, HarnessActorClient, HarnessCommand, HarnessRxHandle},
     commands::Command,
@@ -27,7 +29,9 @@ fn skill(name: &str) -> Skill {
 
 #[tokio::test]
 async fn skills_command_answers_with_the_skill_list() {
-    let skill_count = SkillRepo::load().map_or(0, |v| v.len());
+    let curr_dir = env::current_dir().expect("no current dir");
+    let config = Config::new();
+    let skill_count = SkillRepo::load(&curr_dir, &config).map_or(0, |v| v.len());
 
     let (actor, mut actor_rx, _) = actor();
     actor.get_skills().await.unwrap();

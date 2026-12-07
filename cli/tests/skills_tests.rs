@@ -1,8 +1,19 @@
-use gaius::skills::{SKILL_NAME_PATTERN, Skill, SkillRepo};
+use gaius::{
+    config::Config,
+    dirs::Dirs,
+    skills::{SKILL_NAME_PATTERN, Skill, SkillIndex, SkillRepo},
+};
 use regex::Regex;
-use std::fs;
-use std::path::Path;
-use std::path::PathBuf;
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 fn test_skills_dir() -> PathBuf {
     let tid = std::thread::current().id();
@@ -18,6 +29,104 @@ fn test_skills_dir() -> PathBuf {
 
 fn cleanup_test_dir(dir: &Path) {
     let _ = fs::remove_dir_all(dir);
+}
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+static TEMP_DIR_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Isolate the directories `Dirs` derives from the environment so default
+/// global skill locations can be exercised without touching the real home.
+struct TempHome {
+    path: PathBuf,
+    previous: Vec<(&'static str, Option<OsString>)>,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl TempHome {
+    fn new() -> Self {
+        let lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let path = fresh_temp_dir("home");
+
+        // XDG variables take precedence over HOME, so clear them too.
+        const VARS: [&str; 4] = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"];
+        let previous: Vec<_> = VARS.iter().map(|var| (*var, env::var_os(var))).collect();
+        unsafe {
+            env::set_var("HOME", &path);
+            for var in &VARS[1..] {
+                env::remove_var(var);
+            }
+        }
+
+        Self {
+            path,
+            previous,
+            _lock: lock,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        for (var, value) in self.previous.drain(..) {
+            unsafe {
+                match value {
+                    Some(value) => env::set_var(var, value),
+                    None => env::remove_var(var),
+                }
+            }
+        }
+        cleanup_test_dir(&self.path);
+    }
+}
+
+fn fresh_temp_dir(label: &str) -> PathBuf {
+    let dir = env::temp_dir().join(format!(
+        "gaius-skills-{}-{}-{}",
+        label,
+        std::process::id(),
+        TEMP_DIR_COUNT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_skill_with_body(dir: &Path, name: &str, description: &str, body: &str) {
+    let skill_dir = dir.join(name);
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}"),
+    )
+    .unwrap();
+}
+
+fn write_skill(dir: &Path, name: &str, description: &str) {
+    write_skill_with_body(dir, name, description, &format!("Body of {name}."));
+}
+
+fn config_with_skill_dirs(global_dirs: &[&str], project_dirs: &[&str]) -> Config {
+    let toml_array = |values: &[&str]| {
+        values
+            .iter()
+            .map(|value| {
+                let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{escaped}\"")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    toml::from_str(&format!(
+        "[skills]\nglobal_dirs = [{}]\nproject_dirs = [{}]\n",
+        toml_array(global_dirs),
+        toml_array(project_dirs)
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -181,4 +290,168 @@ fn test_name_validation_patterns() {
     assert!(!name_regex.is_match("my_skill")); // underscore
     assert!(!name_regex.is_match("my skill")); // space
     assert!(!name_regex.is_match("my.skill")); // period
+}
+
+#[test]
+fn test_load_skills_from_default_locations() {
+    let home = TempHome::new();
+    let workspace = home.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+
+    let gaius_dir = Dirs::config_dir().unwrap().join("skills");
+    let agent_home_dir = home.path().join(".agents/skills");
+    let agent_project_dir = workspace.join(".agents/skills");
+
+    assert_eq!(
+        Dirs::skills_dir().unwrap(),
+        vec![gaius_dir.clone(), agent_home_dir.clone()]
+    );
+
+    write_skill(&gaius_dir, "gaius-global", "from gaius config dir");
+    write_skill(&agent_home_dir, "agent-global", "from home agents dir");
+    write_skill(
+        &agent_project_dir,
+        "agent-project",
+        "from workspace agents dir",
+    );
+
+    let repo = SkillRepo::load(&workspace, &Config::new()).unwrap();
+
+    assert_eq!(repo.len(), 3);
+    assert_eq!(repo.find("gaius-global").unwrap(), "Body of gaius-global.");
+    assert_eq!(repo.find("agent-global").unwrap(), "Body of agent-global.");
+    assert_eq!(
+        repo.find("agent-project").unwrap(),
+        "Body of agent-project."
+    );
+}
+
+#[test]
+fn test_load_skills_from_configured_global_dirs() {
+    let home = TempHome::new();
+    let workspace = home.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+
+    let absolute_dir = home.path().join("custom/skills");
+    let tilde_dir = home.path().join(".claude/skills");
+    let relative_dir = workspace.join("relative/skills");
+    write_skill(&absolute_dir, "absolute-global", "from absolute global dir");
+    write_skill(&tilde_dir, "tilde-global", "from tilde global dir");
+    write_skill(
+        &relative_dir,
+        "relative-global",
+        "relative global dirs are invalid",
+    );
+
+    let absolute = absolute_dir.to_string_lossy().into_owned();
+    let config = config_with_skill_dirs(&[&absolute, "~/.claude/skills", "relative/skills"], &[]);
+
+    let repo = SkillRepo::load(&workspace, &config).unwrap();
+
+    assert_eq!(repo.len(), 2);
+    assert_eq!(
+        repo.find("absolute-global").unwrap(),
+        "Body of absolute-global."
+    );
+    assert_eq!(repo.find("tilde-global").unwrap(), "Body of tilde-global.");
+    assert!(repo.find("relative-global").is_err());
+}
+
+#[test]
+fn test_load_skills_from_configured_project_dirs() {
+    let workspace = fresh_temp_dir("project-dirs");
+    let claude_dir = workspace.join(".claude/skills");
+    let absolute_dir = workspace.join("absolute/skills");
+
+    write_skill(
+        &workspace.join(".agents/skills"),
+        "agents-project",
+        "from default project dir",
+    );
+    write_skill(&claude_dir, "claude-project", "from configured project dir");
+    write_skill(
+        &absolute_dir,
+        "absolute-project",
+        "absolute project dirs are invalid",
+    );
+
+    let absolute = absolute_dir.to_string_lossy().into_owned();
+    let config = config_with_skill_dirs(&[], &[".claude/skills", &absolute]);
+    let repo = SkillRepo::load(&workspace, &config).unwrap();
+
+    assert_eq!(
+        repo.find("agents-project").unwrap(),
+        "Body of agents-project."
+    );
+    assert_eq!(
+        repo.find("claude-project").unwrap(),
+        "Body of claude-project."
+    );
+    assert!(repo.find("absolute-project").is_err());
+
+    cleanup_test_dir(&workspace);
+}
+
+#[test]
+fn test_project_skills_override_global_skills() {
+    let home = TempHome::new();
+    let workspace = home.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+
+    let global_dir = home.path().join("custom/skills");
+    write_skill_with_body(
+        &global_dir,
+        "shared-skill",
+        "global description",
+        "global body",
+    );
+    write_skill_with_body(
+        &workspace.join(".agents/skills"),
+        "shared-skill",
+        "project description",
+        "project body",
+    );
+
+    let global = global_dir.to_string_lossy().into_owned();
+    let config = config_with_skill_dirs(&[&global], &[]);
+    let repo = SkillRepo::load(&workspace, &config).unwrap();
+
+    assert_eq!(repo.len(), 1);
+    assert_eq!(repo.find("shared-skill").unwrap(), "project body");
+    assert_eq!(
+        repo.skills["shared-skill"].description,
+        "project description"
+    );
+}
+
+#[test]
+fn test_skill_index_tracks_loaded_workspace() {
+    let first = fresh_temp_dir("index-first");
+    let second = fresh_temp_dir("index-second");
+    write_skill(&first.join(".agents/skills"), "index-alpha", "Alpha skill");
+    write_skill(&second.join(".agents/skills"), "index-beta", "Beta skill");
+
+    let config = Config::new();
+    let index = SkillIndex::load(&first, &config).unwrap();
+    assert!(index.has("index-alpha"));
+    assert!(!index.has("index-beta"));
+    assert!(!index.needs_reload(&first));
+    assert!(index.needs_reload(&second));
+    let listed: Vec<String> = index
+        .list()
+        .into_iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    assert!(listed.contains(&"index-alpha".to_string()));
+    assert!(!listed.contains(&"index-beta".to_string()));
+    assert!(listed.windows(2).all(|pair| pair[0] <= pair[1]));
+
+    let reloaded = SkillIndex::load(&second, &config).unwrap();
+    assert!(reloaded.has("index-beta"));
+    assert!(!reloaded.has("index-alpha"));
+    assert!(!reloaded.needs_reload(&second));
+    assert!(SkillIndex::default().needs_reload(&first));
+
+    cleanup_test_dir(&first);
+    cleanup_test_dir(&second);
 }

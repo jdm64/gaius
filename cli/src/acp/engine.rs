@@ -18,7 +18,7 @@ use crate::{
 };
 use agent_client_protocol::{Client, ConnectionTo, Error, Responder};
 use serde_json::json;
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub struct ACPEngine {
@@ -55,7 +55,7 @@ impl ACPEngine {
             curr_agent: AgentDefinition::default().name,
             models,
             curr_model: curr_model.unwrap_or_default(),
-            skills: EngineSetup::skills()?,
+            skills: SkillIndex::default(),
         };
         Ok(EngineSetup {
             engine,
@@ -63,10 +63,16 @@ impl ACPEngine {
         })
     }
 
+    fn load_skills(&mut self, workspace: &Path) -> Result<(), Error> {
+        if self.skills.needs_reload(workspace) {
+            self.skills = SkillIndex::load(workspace, &self.config)
+                .map_err(|err| Error::internal_error().data(err.to_string()))?;
+        }
+        Ok(())
+    }
+
     pub fn get_skills(&self) -> Vec<(&String, &String)> {
-        let mut skill_list: Vec<(&String, &String)> = self.skills.map.iter().collect();
-        skill_list.sort_by_key(|(name, _)| *name);
-        skill_list
+        self.skills.list()
     }
 
     pub fn agent_config(&self) -> (String, Vec<String>) {
@@ -291,6 +297,10 @@ impl ACPEngine {
                     return Ok(());
                 };
 
+                if let Err(e) = self.load_skills(&snapshot.proj_dir) {
+                    resp.respond_with_error(e)?;
+                    return Ok(());
+                }
                 self.sess_state.set(&id, snapshot.proj_dir.clone());
                 data.respond(resp, session_id, self)?;
                 self.protocol.send_commands(self, &id, &cx)
@@ -329,6 +339,10 @@ impl ACPEngine {
 
         match self.replies.recv().await {
             Some(CommandReply::SessionLoaded(Ok(snapshot))) => {
+                if let Err(e) = self.load_skills(&snapshot.proj_dir) {
+                    resp.respond_with_error(e)?;
+                    return Ok(());
+                }
                 self.sess_state.set(&session_id, snapshot.proj_dir);
                 self.curr_model = snapshot.model;
                 self.curr_agent = snapshot.agent_name;

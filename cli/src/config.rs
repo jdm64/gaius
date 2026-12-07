@@ -31,6 +31,8 @@ pub struct Config {
     agents: Agents,
     #[serde(default)]
     tools: ToolsConfig,
+    #[serde(default)]
+    skills: SkillsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -67,6 +69,14 @@ impl Default for ToolsConfig {
     }
 }
 
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+pub struct SkillsConfig {
+    #[serde(default)]
+    pub global_dirs: Vec<String>,
+    #[serde(default)]
+    pub project_dirs: Vec<String>,
+}
+
 pub struct ConfiguredModel {
     pub provider: ProviderConfig,
     pub model: ModelConfig,
@@ -85,6 +95,7 @@ impl Config {
             model: vec![],
             agents: Agents::default(),
             tools: ToolsConfig::default(),
+            skills: SkillsConfig::default(),
         }
     }
 
@@ -165,9 +176,8 @@ impl Config {
 
             let config = Config {
                 provider: vec![provider_config],
-                model: vec![],
                 agents: Agents::load(&Dirs::config_dir()?)?,
-                tools: ToolsConfig::default(),
+                ..Default::default()
             };
             let path = Dirs::config_file()?;
             if let Some(parent) = path.parent() {
@@ -239,6 +249,10 @@ impl Config {
 
     pub fn tools_config(&self) -> &ToolsConfig {
         &self.tools
+    }
+
+    pub fn skills_config(&self) -> &SkillsConfig {
+        &self.skills
     }
 }
 

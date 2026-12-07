@@ -4,8 +4,9 @@
 
 use crate::{
     agents::AgentTools,
+    config::Config,
     diff_view::DiffView,
-    skills::SkillRepo,
+    skills::{Skill, SkillRepo},
     tools::{ArgName, ToolName},
 };
 use genai::chat::Tool;
@@ -67,8 +68,8 @@ impl ToolResult {
 }
 
 pub struct ToolEngine {
-    pub proj_dir: PathBuf,
-    pub skill_repo: SkillRepo,
+    proj_dir: PathBuf,
+    skill_repo: SkillRepo,
     max_output: usize,
     max_output_split: usize,
 }
@@ -166,6 +167,25 @@ impl ToolEngine {
             Some(ToolName::WebSearch) => Self::websearch_tool(args).await,
             None => ToolResult::Failure(format!("Unknown tool call: {} ({})", name, args)),
         }
+    }
+
+    pub fn skills_repo(&self) -> &SkillRepo {
+        &self.skill_repo
+    }
+
+    pub fn list_skills(&self) -> Vec<Skill> {
+        self.skill_repo.list()
+    }
+
+    pub fn reload_skills(&mut self, config: &Config) {
+        if let Ok(new_repo) = SkillRepo::load(&self.proj_dir, config) {
+            self.skill_repo = new_repo;
+        }
+    }
+
+    pub fn set_proj(&mut self, proj: PathBuf, config: &Config) {
+        self.proj_dir = proj;
+        self.reload_skills(config);
     }
 
     pub fn load_skill(&self, name: &str) -> ToolResult {

@@ -2,9 +2,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::{dirs::Dirs, input::picklist::PickListFilter};
+use crate::{config::Config, dirs::Dirs, input::picklist::PickListFilter};
 use regex::Regex;
-use std::{collections::HashMap, error::Error, path::Path};
+use std::{
+    collections::HashMap,
+    error::Error,
+    path::{Path, PathBuf},
+};
 
 pub const SKILL_NAME_PATTERN: &str = r"^[a-z0-9]+(-[a-z0-9]+)*$";
 const SKILL_NAME_MAX_LEN: usize = 64;
@@ -27,23 +31,41 @@ impl PickListFilter for Skill {
 
 #[derive(Debug, Clone, Default)]
 pub struct SkillIndex {
-    pub map: HashMap<String, String>,
+    map: HashMap<String, String>,
+    workspace: Option<PathBuf>,
 }
 
 impl SkillIndex {
-    pub fn load() -> Result<Self, Box<dyn Error>> {
-        let repo = SkillRepo::load()?;
-        Ok(Self {
+    pub fn load(workspace: &Path, config: &Config) -> Result<Self, Box<dyn Error>> {
+        Ok(Self::from_repo(
+            SkillRepo::load(workspace, config)?,
+            workspace,
+        ))
+    }
+
+    fn from_repo(repo: SkillRepo, workspace: &Path) -> Self {
+        Self {
+            workspace: Some(workspace.to_path_buf()),
             map: repo
                 .skills
                 .into_iter()
                 .map(|(name, skill)| (name, skill.description))
                 .collect(),
-        })
+        }
     }
 
     pub fn has(&self, name: &str) -> bool {
         self.map.contains_key(name)
+    }
+
+    pub fn needs_reload(&self, workspace: &Path) -> bool {
+        self.workspace.as_deref() != Some(workspace)
+    }
+
+    pub fn list(&self) -> Vec<(&String, &String)> {
+        let mut skill_list: Vec<(&String, &String)> = self.map.iter().collect();
+        skill_list.sort_by_key(|(name, _)| *name);
+        skill_list
     }
 }
 
@@ -53,22 +75,42 @@ pub struct SkillRepo {
 }
 
 impl SkillRepo {
-    pub fn load() -> Result<Self, Box<dyn Error>> {
-        let skills_dir = Dirs::skills_dir()?;
-        let mut repo = Self::default();
-
-        if !skills_dir.exists() {
-            return Ok(repo);
+    pub fn load(workspace: &Path, config: &Config) -> Result<Self, Box<dyn Error>> {
+        let mut dirs = Dirs::skills_dir()?;
+        for dir in &config.skills_config().global_dirs {
+            match resolve_global_dir(dir) {
+                Ok(path) => dirs.push(path),
+                Err(err) => eprintln!(
+                    "Warning: Invalid global skills directory '{}': {}",
+                    dir, err
+                ),
+            }
+        }
+        dirs.push(workspace.join(".agents/skills"));
+        for dir in &config.skills_config().project_dirs {
+            let path = Path::new(dir);
+            if path.is_absolute() {
+                eprintln!(
+                    "Warning: Invalid project skills directory '{}': path must be relative to the workspace",
+                    dir
+                );
+                continue;
+            }
+            dirs.push(workspace.join(path));
         }
 
+        let mut repo = Self::default();
         let name_regex = Regex::new(SKILL_NAME_PATTERN)?;
+        for skills_dir in dirs {
+            Self::load_dir(&mut repo, &skills_dir, &name_regex);
+        }
+        Ok(repo)
+    }
 
-        let entries = match std::fs::read_dir(&skills_dir) {
+    fn load_dir(repo: &mut Self, skills_dir: &Path, name_regex: &Regex) {
+        let entries = match std::fs::read_dir(skills_dir) {
             Ok(entries) => entries,
-            Err(e) => {
-                eprintln!("Warning: Failed to read skills directory: {}", e);
-                return Ok(repo);
-            }
+            Err(_) => return,
         };
 
         for entry in entries.filter_map(Result::ok) {
@@ -93,7 +135,7 @@ impl SkillRepo {
             }
 
             // Parse the SKILL.md file
-            match Self::parse_skill_file(&skill_file, &name_regex) {
+            match Self::parse_skill_file(&skill_file, name_regex) {
                 Ok(skill) => {
                     // Validate directory name matches skill name
                     if skill.name != dir_name {
@@ -106,13 +148,15 @@ impl SkillRepo {
                     repo.skills.insert(skill.name.clone(), skill);
                 }
                 Err(e) => {
-                    eprintln!("Warning: Failed to parse skill in '{}': {}", dir_name, e);
+                    eprintln!(
+                        "Warning: Failed to parse skill in '{}': {}",
+                        path.display(),
+                        e
+                    );
                     continue;
                 }
             }
         }
-
-        Ok(repo)
     }
 
     pub fn find(&self, name: &str) -> Result<String, Box<dyn Error>> {
@@ -239,4 +283,16 @@ impl SkillRepo {
         skills.sort_by(|a, b| a.name.cmp(&b.name));
         skills
     }
+}
+
+fn resolve_global_dir(dir: &str) -> Result<PathBuf, Box<dyn Error>> {
+    if let Some(rest) = dir.strip_prefix('~') {
+        let home = dirs::home_dir().ok_or("unable to find home directory")?;
+        return Ok(home.join(rest.strip_prefix('/').unwrap_or(rest)));
+    }
+    let path = PathBuf::from(dir);
+    if !path.is_absolute() {
+        return Err("path must be absolute or start with '~'".into());
+    }
+    Ok(path)
 }
