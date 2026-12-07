@@ -12,7 +12,7 @@ use gaius::{
     actor::HarnessActorClient,
     agents::AgentDefinition,
     config::Config,
-    harness::Harness,
+    harness::{Harness, Mode},
     skills::SkillRepo,
 };
 use std::sync::Arc;
@@ -31,6 +31,7 @@ fn engine() -> ACPEngine {
         protocol: Box::new(ProtocolV1),
         config,
         curr_agent: AgentDefinition::default().name,
+        curr_mode: Mode::Default,
         models: vec![],
         curr_model: Default::default(),
         skills: SkillRepo::default(),
@@ -53,6 +54,16 @@ async fn v1_agent_option_lists_agents_and_tracks_selection() {
     assert_eq!(engine.curr_agent, "minimal");
     let value = serde_json::to_value(ConfigBuilderV1::agents(&engine)).unwrap();
     assert_eq!(value["currentValue"], "minimal");
+}
+
+#[test]
+fn v1_mode_option_exposes_regular_and_plan_modes() {
+    let engine = engine();
+    let value = serde_json::to_value(ConfigBuilderV1::mode(&engine)).unwrap();
+    assert_eq!(value["id"], "mode");
+    assert_eq!(value["currentValue"], "default");
+    assert_eq!(value["options"][0]["value"], "default");
+    assert_eq!(value["options"][1]["value"], "plan");
 }
 
 #[tokio::test]

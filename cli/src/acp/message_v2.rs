@@ -47,6 +47,22 @@ impl ConfigBuilderV2 {
         .category(SessionConfigOptionCategory::Mode)
     }
 
+    pub fn mode(engine: &ACPEngine) -> SessionConfigOption {
+        let (selected, options) = engine.mode_config();
+        let options = options
+            .into_iter()
+            .map(|name| SessionConfigSelectOption::new(name.clone(), name))
+            .collect();
+        let select =
+            SessionConfigSelect::new(selected, SessionConfigSelectOptions::Ungrouped(options));
+        SessionConfigOption::new(
+            ConfigKey::MODE,
+            ConfigKey::MODE_LABEL,
+            SessionConfigKind::Select(select),
+        )
+        .category(SessionConfigOptionCategory::Mode)
+    }
+
     pub fn models(engine: &ACPEngine) -> SessionConfigOption {
         let (selected, options) = engine.model_config();
         let options = options
@@ -84,6 +100,7 @@ impl ConfigBuilderV2 {
     pub fn all(engine: &ACPEngine) -> Vec<SessionConfigOption> {
         vec![
             Self::agents(engine),
+            Self::mode(engine),
             Self::models(engine),
             Self::reasoning(engine),
         ]

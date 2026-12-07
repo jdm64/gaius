@@ -6,6 +6,7 @@ use crate::{
     actor::HarnessActorClient,
     agents::Agents,
     dirs::Dirs,
+    harness::Mode,
     input::{
         InputMode,
         picklist::{PickList, PickListFilter},
@@ -231,7 +232,12 @@ impl Command {
                 app.toggle_diff_view();
             }
             Self::Plan => {
-                if let Err(err) = actor.toggle_plan_mode().await {
+                let new_mode = if app.snapshot.mode.is_plan() {
+                    Mode::Default
+                } else {
+                    Mode::Plan
+                };
+                if let Err(err) = actor.set_mode(new_mode).await {
                     app.editor.set_status(err);
                 }
             }

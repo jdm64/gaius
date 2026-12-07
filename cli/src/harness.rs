@@ -17,6 +17,7 @@ use crate::{
     diff_view::DiffView,
     harness::prompt_queue::PromptQueue,
     models::ModelDef,
+    plan_hook::PlanHook,
     session::{Session, SessionFileRef},
     skills::{Skill, SkillRepo},
     token_usage::{SessionInfo, TokenUsageLedger},
@@ -46,6 +47,38 @@ impl UserRequest {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Default,
+    Plan,
+}
+
+impl Mode {
+    pub fn is_plan(self) -> bool {
+        matches!(self, Self::Plan)
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "plan" => Some(Mode::Plan),
+            "default" => Some(Mode::Default),
+            _ => None,
+        }
+    }
+
+    pub fn key(&self) -> &'static str {
+        match self {
+            Mode::Default => "default",
+            Mode::Plan => "plan",
+        }
+    }
+
+    pub fn all_keys() -> Vec<String> {
+        vec!["default".into(), "plan".into()]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum HarnessMsg {
     UserPrompt {
@@ -53,7 +86,7 @@ pub enum HarnessMsg {
         content: String,
     },
     PlanMessage {
-        msg_id: u32,
+        plan_id: String,
         content: String,
     },
     AgentMessage {
@@ -119,7 +152,7 @@ pub struct HarnessSnapshot {
     pub model: ModelDef,
     pub agent_name: String,
     pub streaming: bool,
-    pub plan_mode_on: bool,
+    pub mode: Mode,
     pub total_cost: Option<f64>,
     pub turn_started: Option<u64>,
     pub queued_prompts: usize,
@@ -134,8 +167,8 @@ pub struct Harness {
     live_info: Arc<Mutex<SessionInfo>>,
     streaming: bool,
     cancel: CancelHandle,
-    last_plan_content: Option<String>,
-    plan_mode: bool,
+    pub(crate) plan_hook: PlanHook,
+    mode: Mode,
     turn_start: Option<u64>,
     prompt_queue: PromptQueue,
     msg_id_counter: Arc<AtomicU32>,
@@ -191,8 +224,8 @@ impl Harness {
             token_usage: session_file.token_usage,
             streaming: true,
             cancel: CancelHandle::new(),
-            last_plan_content: None,
-            plan_mode: false,
+            plan_hook: PlanHook::default(),
+            mode: Mode::Default,
             live_info,
             turn_start: None,
             prompt_queue: PromptQueue::new(msg_id_counter.clone()),
@@ -225,12 +258,12 @@ impl Harness {
         self.streaming = streaming;
     }
 
-    pub fn plan_mode(&self) -> bool {
-        self.plan_mode
+    pub fn mode(&self) -> Mode {
+        self.mode
     }
 
-    pub fn set_plan_mode(&mut self, is_on: bool) {
-        self.plan_mode = is_on;
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
         self.build_sys_prompt();
     }
 
@@ -241,10 +274,10 @@ impl Harness {
         } else {
             None
         };
-        self.history.tools = Some(self.tool_engine.build_tools(self.plan_mode, tool_filter));
+        self.history.tools = Some(self.tool_engine.build_tools(self.mode, tool_filter));
         self.history.system = self
             .client
-            .sys_prompt(self.tool_engine.skills_repo(), self.plan_mode);
+            .sys_prompt(self.tool_engine.skills_repo(), self.mode.is_plan());
     }
 
     pub fn is_cancel(&self) -> bool {
@@ -314,14 +347,10 @@ impl Harness {
             .set_proj(session_file.proj_dir, &self.config);
         self.history = ChatRequest::new(session_file.messages);
         self.token_usage = session_file.token_usage;
-        self.last_plan_content = None;
+        self.plan_hook.clear_pending();
         self.update_session_info();
         self.build_sys_prompt();
         Ok(())
-    }
-
-    pub fn plan_text(&mut self) -> &mut Option<String> {
-        &mut self.last_plan_content
     }
 
     pub fn clear_context(&mut self) {
@@ -368,7 +397,7 @@ impl Harness {
             model: self.client.model().clone(),
             agent_name: self.client.agent().name.to_string(),
             streaming: self.streaming(),
-            plan_mode_on: self.plan_mode,
+            mode: self.mode,
             total_cost: self.token_usage.usage().total_cost(),
             turn_started: self.turn_start,
             queued_prompts: self.prompt_queue.len(),

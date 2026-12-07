@@ -69,9 +69,15 @@ impl ProtocolV1 {
                 }
                 SessionUpdate::UserMessageChunk(ContentChunk::new(text(content.clone())))
             }
-            HarnessMsg::AgentMessage { content, .. } | HarnessMsg::PlanMessage { content, .. } => {
+            HarnessMsg::AgentMessage { content, .. } => {
                 SessionUpdate::AgentMessageChunk(ContentChunk::new(text(content.clone())))
             }
+            HarnessMsg::PlanMessage {
+                plan_id, content, ..
+            } => SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::markdown(
+                plan_id.clone(),
+                content.clone(),
+            ))),
             HarnessMsg::AgentChunk { content, .. } => {
                 SessionUpdate::AgentMessageChunk(ContentChunk::new(text(content.clone())))
             }

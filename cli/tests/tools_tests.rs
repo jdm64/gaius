@@ -1,5 +1,6 @@
 use gaius::{
     agents::AgentTools,
+    harness::Mode,
     skills::{Skill, SkillRepo},
     tool_engine::{ToolEngine, ToolResult},
     tools::ToolName::{self},
@@ -770,7 +771,7 @@ fn build_tools_applies_agent_include_and_exclude_filters() {
         exclude: vec!["bash".into()],
     };
 
-    let tools = engine.build_tools(true, Some(&filters));
+    let tools = engine.build_tools(Mode::Plan, Some(&filters));
     let tool_names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
 
     assert_eq!(tool_names, ["read", "grep", "plan"]);
@@ -784,7 +785,7 @@ fn test_build_tools_without_plan() {
         30000,
         60,
     );
-    let tools = engine.build_tools(false, None);
+    let tools = engine.build_tools(Mode::Default, None);
 
     let tool_names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     for tool_name in &ToolName::ALL {
@@ -810,6 +811,6 @@ fn test_build_tools_without_plan() {
         path: Default::default(),
     });
     let engine = ToolEngine::new(skill_repo, std::env::current_dir().unwrap(), 30000, 60);
-    let tools = engine.build_tools(true, None);
+    let tools = engine.build_tools(Mode::Plan, None);
     assert_eq!(tools.len(), ToolName::ALL.len());
 }

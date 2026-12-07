@@ -79,10 +79,14 @@ impl ProtocolV2 {
                     UserMessage::new(msg_id.to_string()).content(vec![text(content.clone())]),
                 )
             }
-            HarnessMsg::AgentMessage { msg_id, content }
-            | HarnessMsg::PlanMessage { msg_id, content } => SessionUpdate::AgentMessage(
+            HarnessMsg::AgentMessage { msg_id, content } => SessionUpdate::AgentMessage(
                 AgentMessage::new(msg_id.to_string()).content(vec![text(content.clone())]),
             ),
+            HarnessMsg::PlanMessage {
+                plan_id, content, ..
+            } => SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::Markdown(
+                PlanMarkdown::new(plan_id.clone(), content.clone()),
+            ))),
             HarnessMsg::AgentChunk { msg_id, content } => SessionUpdate::AgentMessageChunk(
                 ContentChunk::new(text(content.clone()), msg_id.to_string()),
             ),

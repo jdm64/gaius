@@ -5,7 +5,7 @@
 use crate::{
     actor::{CommandReply, HarnessCommand, OperationResult},
     agents::Agents,
-    harness::{HarnessMsg, HarnessSnapshot},
+    harness::{HarnessMsg, HarnessSnapshot, Mode},
     input::{InputMode, picklist::PickList},
     models::{ModelDef, RecentModelDef},
     skills::Skill,
@@ -25,7 +25,7 @@ impl TuiApp {
             CommandReply::SessionClosed(result) => self.handle_session_closed(result),
             CommandReply::HistoryReplayed(msgs) => self.handle_history_replayed(msgs),
             CommandReply::StreamingToggled(result) => self.handle_streaming_toggled(result),
-            CommandReply::PlanModeToggled(result) => self.handle_plan_mode_toggled(result),
+            CommandReply::ModeSet(result) => self.handle_mode_set(result),
             CommandReply::SkillsListed(result) => self.handle_skills_listed(result),
             CommandReply::SkillsReloaded(result) => self.handle_skills_reloaded(result),
             CommandReply::SessionInfo(result) => self.handle_session_info(result),
@@ -163,11 +163,12 @@ impl TuiApp {
         }
     }
 
-    pub fn handle_plan_mode_toggled(&mut self, result: OperationResult<bool>) {
+    pub fn handle_mode_set(&mut self, result: OperationResult<Mode>) {
         match result {
-            Ok(plan_mode) => {
-                self.snapshot.plan_mode_on = plan_mode;
-                self.editor.set_status(format!("Plan mode = {}", plan_mode));
+            Ok(mode) => {
+                self.snapshot.mode = mode;
+                self.editor
+                    .set_status(format!("Plan mode = {}", mode.is_plan()));
             }
             Err(err) => self.editor.set_status(err),
         }

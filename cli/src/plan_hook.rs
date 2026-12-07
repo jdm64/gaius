@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::harness::{Harness, HarnessMsg};
+use crate::harness::{Harness, HarnessMsg, Mode};
 use uuid::Uuid;
 
 const CLEAR_OPTION: &str = "Clear Context";
@@ -18,23 +18,51 @@ const REFINE_PROMPT: &str = "Call the plan tool again making the following chang
 const IMPLEMENT_PROMPT: &str = "Implement the following plan";
 const IMPLEMENT_DETAILS_PROMPT: &str = "Implement the plan with the following changes:";
 
-pub enum PlanHook {
+enum PlanAction {
     Clear(String),
     Keep(String),
     Refine(String),
     Stop,
 }
 
+#[derive(Clone, Debug)]
+struct PendingPlan {
+    id: String,
+    text: String,
+}
+
+#[derive(Default)]
+pub struct PlanHook {
+    pending: Option<PendingPlan>,
+}
+
 impl PlanHook {
-    fn from_str(val: &str) -> Option<Self> {
+    pub fn record(&mut self, text: String, plan_id: Option<String>) {
+        let id = plan_id.unwrap_or(
+            self.pending
+                .as_ref()
+                .map_or(Uuid::now_v7().to_string(), |p| p.id.clone()),
+        );
+        self.pending = Some(PendingPlan { id, text });
+    }
+
+    pub fn clear_pending(&mut self) {
+        self.pending = None;
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn from_str(val: &str) -> Option<PlanAction> {
         let (option, details) = val.split_once('\n').unwrap_or((val, ""));
         let details = details.trim();
 
         match option.trim() {
-            CLEAR_OPTION => Some(Self::Clear(details.to_string())),
-            KEEP_OPTION => Some(Self::Keep(details.to_string())),
-            REFINE_OPTION => Some(Self::Refine(details.to_string())),
-            STOP_OPTION => Some(Self::Stop),
+            CLEAR_OPTION => Some(PlanAction::Clear(details.to_string())),
+            KEEP_OPTION => Some(PlanAction::Keep(details.to_string())),
+            REFINE_OPTION => Some(PlanAction::Refine(details.to_string())),
+            STOP_OPTION => Some(PlanAction::Stop),
             _ => None,
         }
     }
@@ -63,38 +91,51 @@ impl PlanHook {
     where
         F: FnMut(HarnessMsg) -> Option<String>,
     {
-        let Some(plan_text) = harness.plan_text().take() else {
+        if !harness.plan_hook.has_pending() {
             return false;
-        };
+        }
 
         let Some(answer) = on_event(Self::ask_user()) else {
             return false;
         };
 
-        let mode = Self::from_str(answer.as_str());
+        let Some(mode) = Self::from_str(answer.as_str()) else {
+            return false;
+        };
+
+        // Only consume the pending plan after receiving a valid user decision.
+        let Some(pending) = harness.plan_hook.pending.take() else {
+            return false;
+        };
+        let plan_text = pending.text;
+        let plan_id = pending.id;
         match mode {
-            Some(Self::Clear(details)) => {
+            PlanAction::Clear(details) => {
                 harness.clear_context();
                 harness.send_user_message(Self::user_prompt(details), &mut on_event);
-                harness.send_plan_message(plan_text, &mut on_event);
+                harness.send_plan_message(plan_id, plan_text, &mut on_event);
             }
-            Some(Self::Keep(details)) => {
+            PlanAction::Keep(details) => {
                 harness.send_user_message(Self::user_prompt(details), &mut on_event);
             }
-            Some(Self::Refine(details)) => {
+            PlanAction::Refine(details) => {
                 let has_details = !details.is_empty();
                 if has_details {
                     let prompt = format!("{} {}", REFINE_PROMPT, details);
                     harness.send_user_message(prompt, &mut on_event);
                 }
+
+                // plan mode is still active, but pending is cleared
+                // so re-record with the existing plan_id
+                harness.plan_hook.record(plan_text, Some(plan_id));
                 return !has_details; // no details, stop and let user explain
             }
-            None | Some(Self::Stop) => {
+            PlanAction::Stop => {
                 return true;
             }
         }
 
-        harness.set_plan_mode(false);
+        harness.set_mode(Mode::Default);
 
         false
     }

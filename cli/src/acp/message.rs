@@ -16,6 +16,8 @@ impl ConfigKey {
     pub const MODEL_LABEL: &'static str = "Model";
     pub const REASONING: &'static str = "reasoning";
     pub const REASONING_LABEL: &'static str = "Reasoning";
+    pub const MODE: &'static str = "mode";
+    pub const MODE_LABEL: &'static str = "Mode";
 }
 
 pub enum ACPRequest {

@@ -38,7 +38,7 @@ impl Harness {
         });
     }
 
-    pub fn send_plan_message<F>(&mut self, message: String, on_event: &mut F)
+    pub fn send_plan_message<F>(&mut self, plan_id: String, message: String, on_event: &mut F)
     where
         F: FnMut(HarnessMsg) -> Option<String>,
     {
@@ -50,7 +50,7 @@ impl Harness {
 
         self.history.messages.push(ChatMessage::user(content));
         on_event(HarnessMsg::PlanMessage {
-            msg_id: self.next_msg_id(),
+            plan_id,
             content: message,
         });
     }

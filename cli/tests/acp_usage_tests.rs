@@ -73,6 +73,48 @@ fn usage_update_omits_cost_when_unavailable() {
 }
 
 #[test]
+fn plan_messages_are_dedicated_plan_updates_in_both_protocols() {
+    let msg = HarnessMsg::PlanMessage {
+        plan_id: "plan-123".into(),
+        content: "# Markdown plan".into(),
+    };
+
+    let v1 = ProtocolV1::to_update(&msg, "session", true).unwrap();
+    let V1Update::PlanUpdate(update) = v1.update else {
+        panic!("expected a v1 plan update")
+    };
+    assert_eq!(
+        serde_json::to_value(update).unwrap(),
+        json!({ "plan": { "type": "markdown", "planId": "plan-123", "content": "# Markdown plan" } })
+    );
+
+    let v2 = ProtocolV2::to_update(&msg, "session", true).unwrap();
+    let V2Update::PlanUpdate(update) = v2.update else {
+        panic!("expected a v2 plan update")
+    };
+    assert_eq!(
+        serde_json::to_value(update).unwrap(),
+        json!({ "plan": { "type": "markdown", "planId": "plan-123", "content": "# Markdown plan" } })
+    );
+}
+
+#[test]
+fn agent_messages_remain_agent_message_updates() {
+    let msg = HarnessMsg::AgentMessage {
+        msg_id: 7,
+        content: "ordinary response".into(),
+    };
+    assert!(matches!(
+        ProtocolV1::to_update(&msg, "session", true).unwrap().update,
+        V1Update::AgentMessageChunk(_)
+    ));
+    assert!(matches!(
+        ProtocolV2::to_update(&msg, "session", true).unwrap().update,
+        V2Update::AgentMessage(_)
+    ));
+}
+
+#[test]
 fn usage_update_is_not_sent_without_tokens_or_context_size() {
     for msg in [
         token_usage(None, Some(200_000), Some(0.5)),

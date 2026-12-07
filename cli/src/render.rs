@@ -117,7 +117,7 @@ impl Render {
 
     fn draw_header(&self, app: &mut TuiApp, frame: &mut Frame<'_>, area: Rect) {
         let snapshot = &app.snapshot;
-        let agent_label = if snapshot.plan_mode_on {
+        let agent_label = if snapshot.mode.is_plan() {
             format!("{}/plan", snapshot.agent_name)
         } else {
             snapshot.agent_name.clone()

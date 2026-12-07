@@ -4,7 +4,7 @@
 
 use crate::{
     agents::AgentDefinition,
-    harness::{Harness, HarnessMsg, HarnessSnapshot, UserRequest},
+    harness::{Harness, HarnessMsg, HarnessSnapshot, Mode, UserRequest},
     models::ModelDef,
     skills::Skill,
     token_usage::SessionInfo,
@@ -61,6 +61,7 @@ pub enum HarnessEvent {
 pub enum HarnessCommand {
     RunPrompt(String),
     RunSkill(String),
+    SetMode(Mode),
     SetModel(ModelDef),
     SetAgent(AgentDefinition),
     NewSession(Option<PathBuf>),
@@ -68,7 +69,6 @@ pub enum HarnessCommand {
     LoadSession(String),
     CloseSession,
     ToggleStreaming,
-    TogglePlanMode,
     ReplayHistory,
     Compact,
     Cancel,
@@ -83,6 +83,7 @@ pub enum HarnessCommand {
 pub enum CommandReply {
     ModelSet(OperationResult<ModelDef>),
     AgentSet(OperationResult<String>),
+    ModeSet(OperationResult<Mode>),
     AgentRebuilt(OperationResult<String>),
     SessionCreated(OperationResult<HarnessSnapshot>),
     SessionForked(OperationResult<HarnessSnapshot>),
@@ -91,7 +92,6 @@ pub enum CommandReply {
     PromptQueued { size: usize, msg_id: u32 },
     HistoryReplayed(Vec<HarnessMsg>),
     StreamingToggled(OperationResult<bool>),
-    PlanModeToggled(OperationResult<bool>),
     SkillsListed(OperationResult<Vec<Skill>>),
     SkillsReloaded(OperationResult<Vec<Skill>>),
     SessionInfo(OperationResult<SessionInfo>),
@@ -199,8 +199,8 @@ impl HarnessActorClient {
         self.send(HarnessCommand::ToggleStreaming).await
     }
 
-    pub async fn toggle_plan_mode(&self) -> Result<(), String> {
-        self.send(HarnessCommand::TogglePlanMode).await
+    pub async fn set_mode(&self, mode: Mode) -> Result<(), String> {
+        self.send(HarnessCommand::SetMode(mode)).await
     }
 
     pub async fn replay_history(&self) -> Result<(), String> {
@@ -525,10 +525,9 @@ impl HarnessActorServer {
                         CommandReply::StreamingToggled(Ok(streaming)),
                     );
                 }
-                HarnessCommand::TogglePlanMode => {
-                    let plan_mode = !self.harness.plan_mode();
-                    self.harness.set_plan_mode(plan_mode);
-                    Self::tx(&self.reply_tx, CommandReply::PlanModeToggled(Ok(plan_mode)));
+                HarnessCommand::SetMode(mode) => {
+                    self.harness.set_mode(mode);
+                    Self::tx(&self.reply_tx, CommandReply::ModeSet(Ok(mode)));
                 }
                 HarnessCommand::ReplayHistory => {
                     let mut events = Vec::new();

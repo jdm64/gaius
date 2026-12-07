@@ -122,8 +122,9 @@ pub fn replay_messages<F>(
                 let text = message.content.texts().join("");
                 if !text.is_empty() {
                     if message.has_plan_marker() {
+                        let msg_id = next_msg_id();
                         on_event(HarnessMsg::PlanMessage {
-                            msg_id: next_msg_id(),
+                            plan_id: format!("history-{msg_id}"),
                             content: text,
                         });
                     } else if message.has_compact_summary_marker() {

@@ -43,7 +43,7 @@ impl Harness {
                 ToolResult::Text(text) => {
                     if tc.fn_name == ToolName::Plan.as_str() {
                         let plan_text = RenderUtil::plan_to_md(&tc.fn_arguments);
-                        self.last_plan_content = Some(plan_text);
+                        self.plan_hook.record(plan_text, None);
                     }
                     self.send_tool_result_event(tc, text, status, on_event);
                 }

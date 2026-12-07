@@ -6,6 +6,7 @@ use crate::{
     agents::AgentTools,
     config::Config,
     diff_view::DiffView,
+    harness::Mode,
     skills::{Skill, SkillRepo},
     tools::{ArgName, ToolName},
 };
@@ -130,13 +131,13 @@ impl ToolEngine {
         }
     }
 
-    pub fn build_tools(&self, plan_mode: bool, filters: Option<&AgentTools>) -> Vec<Tool> {
+    pub fn build_tools(&self, mode: Mode, filters: Option<&AgentTools>) -> Vec<Tool> {
         let has_skills = !self.skill_repo.is_empty();
         ToolName::ALL
             .iter()
             .filter(|tool| {
                 match **tool {
-                    ToolName::Plan => return plan_mode,
+                    ToolName::Plan => return mode.is_plan(),
                     ToolName::Skill => return has_skills,
                     _ => {}
                 };

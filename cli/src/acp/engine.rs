@@ -12,6 +12,7 @@ use crate::{
     actor::{CommandReply, HarnessActorClient},
     agents::AgentDefinition,
     config::Config,
+    harness::Mode,
     models::{ModelDef, Models, ReasoningEffort},
     session::Session,
     skills::SkillRepo,
@@ -32,6 +33,7 @@ pub struct ACPEngine {
     pub models: Vec<ModelDef>,
     pub curr_model: ModelDef,
     pub curr_agent: String,
+    pub curr_mode: Mode,
     pub skills: SkillRepo,
 }
 
@@ -53,6 +55,7 @@ impl ACPEngine {
             protocol,
             config,
             curr_agent: AgentDefinition::default().name,
+            curr_mode: Mode::Default,
             models,
             curr_model: curr_model.unwrap_or_default(),
             skills: SkillRepo::default(),
@@ -85,6 +88,36 @@ impl ACPEngine {
             .map(|agent| agent.name.clone())
             .collect();
         (selected, options)
+    }
+
+    pub fn mode_config(&self) -> (String, Vec<String>) {
+        let selected = self.curr_mode.key();
+        (selected.to_string(), Mode::all_keys())
+    }
+
+    pub async fn set_mode(&mut self, value: String) -> Result<(), Error> {
+        let Some(mode) = Mode::from_name(&value) else {
+            return Err(Error::invalid_params().data(json!({
+                "configId": ConfigKey::MODE,
+                "value": value,
+            })));
+        };
+        if mode == self.curr_mode {
+            return Ok(());
+        }
+
+        self.actor
+            .set_mode(mode)
+            .await
+            .map_err(|err| Error::internal_error().data(err))?;
+        match self.replies.recv().await {
+            Some(CommandReply::ModeSet(Ok(mode))) => {
+                self.curr_mode = mode;
+                Ok(())
+            }
+            Some(CommandReply::ModeSet(Err(err))) => Err(Error::internal_error().data(err)),
+            _ => Err(Error::internal_error()),
+        }
     }
 
     pub fn model_config(&self) -> (String, Vec<(String, String)>) {
@@ -234,6 +267,12 @@ impl ACPEngine {
                     return Ok(());
                 }
             }
+            ConfigKey::MODE => {
+                if let Err(err) = self.set_mode(value).await {
+                    resp.respond_with_error(err)?;
+                    return Ok(());
+                }
+            }
             _ => {
                 resp.respond_with_error(Error::invalid_params().data(json!({
                     "configId": key,
@@ -291,6 +330,7 @@ impl ACPEngine {
             Some(CommandReply::SessionCreated(Ok(snapshot))) => {
                 self.curr_model = snapshot.model.clone();
                 self.curr_agent = snapshot.agent_name;
+                self.curr_mode = snapshot.mode;
                 let session_id = snapshot.session_id.clone();
                 let Some(id) = session_id.clone() else {
                     resp.respond_with_error(Error::internal_error())?;
@@ -346,6 +386,7 @@ impl ACPEngine {
                 self.sess_state.set(&session_id, snapshot.proj_dir);
                 self.curr_model = snapshot.model;
                 self.curr_agent = snapshot.agent_name;
+                self.curr_mode = snapshot.mode;
             }
             err => {
                 // TODO V1 fails with this:
