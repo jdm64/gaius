@@ -36,6 +36,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          # download some history but not old file content
+          # build.rs uses `git describe` to derive the build number from tags.
+          fetch-depth: 50
+          fetch-tags: true
+          filter: blob:none
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
