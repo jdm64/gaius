@@ -141,6 +141,30 @@ impl SkillRepo {
         Ok(rest[end_idx + 4..].trim().to_string())
     }
 
+    /// Load a text resource from within a skill directory.
+    pub fn load_resource(&self, name: &str, resource_path: &str) -> Result<String, Box<dyn Error>> {
+        let skill = self
+            .skills
+            .get(name)
+            .ok_or_else(|| format!("Skill '{}' not found", name))?;
+        let resource_path = Path::new(resource_path);
+        if resource_path.as_os_str().is_empty()
+            || resource_path.is_absolute()
+            || resource_path
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err("Resource path must be a relative path within the skill directory".into());
+        }
+
+        let skill_dir = skill.path.canonicalize()?;
+        let path = skill.path.join(resource_path).canonicalize()?;
+        if !path.starts_with(&skill_dir) {
+            return Err("Resource path must stay within the skill directory".into());
+        }
+        Ok(std::fs::read_to_string(path)?)
+    }
+
     pub fn sys_prompt(&self) -> Option<String> {
         if self.skills.is_empty() {
             return None;

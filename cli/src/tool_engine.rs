@@ -201,7 +201,16 @@ impl ToolEngine {
             None => return Self::required_arg(ArgName::Name),
         };
 
-        self.load_skill(name)
+        match args.get(ArgName::ResourcePath) {
+            Some(value) => match value.as_str() {
+                Some(path) => match self.skill_repo.load_resource(name, path) {
+                    Ok(content) => ToolResult::Text(content),
+                    Err(e) => ToolResult::Error(e.to_string()),
+                },
+                None => ToolResult::Failure(format!("{} must be a string", ArgName::ResourcePath)),
+            },
+            None => self.load_skill(name),
+        }
     }
 
     fn read_tool(&self, args: &Value) -> ToolResult {

@@ -25,6 +25,7 @@ impl ArgName {
     pub const Path: &'static str = "path";
     pub const Plan: &'static str = "plan";
     pub const Query: &'static str = "query";
+    pub const ResourcePath: &'static str = "resource_path";
     pub const Question: &'static str = "question";
     pub const ReplaceAll: &'static str = "replace_all";
     pub const StartLine: &'static str = "start_line";
@@ -100,7 +101,7 @@ impl ToolName {
             ToolName::Grep => &[ArgName::Path, ArgName::FilePattern, ArgName::TextPattern],
             ToolName::Ask => &[ArgName::Question],
             ToolName::Plan => &[],
-            ToolName::Skill => &[ArgName::Name],
+            ToolName::Skill => &[ArgName::Name, ArgName::ResourcePath],
             ToolName::WebFetch => &[ArgName::Url],
             ToolName::WebSearch => &[ArgName::Query],
         }
@@ -251,6 +252,10 @@ impl ToolName {
                         ArgName::Name: {
                             "type": "string",
                             "description": "Name of skill to load"
+                        },
+                        ArgName::ResourcePath: {
+                            "type": "string",
+                            "description": "Optional path of a resource file within the skill directory; defaults to SKILL.md"
                         }
                     },
                     "required": [ArgName::Name],

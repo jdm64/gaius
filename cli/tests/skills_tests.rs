@@ -233,6 +233,28 @@ fn test_skill_repo_find_loads_body_on_demand() {
 }
 
 #[test]
+fn test_skill_repo_load_resource() {
+    let dir = test_skills_dir();
+    let skill_dir = dir.join("test");
+    fs::create_dir_all(skill_dir.join("script")).unwrap();
+    fs::write(skill_dir.join("script/run.sh"), "#!/bin/sh\\necho hello\\n").unwrap();
+    let mut repo = SkillRepo::default();
+    repo.insert(Skill {
+        name: "test".to_string(),
+        description: "A test skill".to_string(),
+        path: skill_dir,
+    });
+
+    assert_eq!(
+        repo.load_resource("test", "script/run.sh").unwrap(),
+        "#!/bin/sh\\necho hello\\n"
+    );
+    assert!(repo.load_resource("test", "../outside").is_err());
+    assert!(repo.load_resource("missing", "script/run.sh").is_err());
+    cleanup_test_dir(&dir);
+}
+
+#[test]
 fn test_skill_repo_sys_prompt() {
     let mut repo = SkillRepo::default();
     repo.insert(Skill {
