@@ -528,11 +528,18 @@ fn cwd_lock() -> &'static Mutex<()> {
 async fn skill_tool_returns_body_for_existing_skill() {
     use gaius::skills::Skill;
 
+    let skill_dir = std::env::temp_dir().join(format!("gaius-tool-skill-{}", std::process::id()));
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: test-skill\ndescription: A test skill\n---\n\nSkill instructions here",
+    )
+    .unwrap();
     let mut repo = SkillRepo::default();
     repo.insert(Skill {
         name: "test-skill".to_string(),
         description: "A test skill".to_string(),
-        body: "Skill instructions here".to_string(),
+        path: skill_dir.clone(),
     });
 
     let result = ToolEngine::new(repo, std::env::current_dir().unwrap(), 30000, 60)
@@ -800,7 +807,7 @@ fn test_build_tools_without_plan() {
     skill_repo.insert(Skill {
         name: "test-skill".into(),
         description: "description".into(),
-        body: "body".into(),
+        path: Default::default(),
     });
     let engine = ToolEngine::new(skill_repo, std::env::current_dir().unwrap(), 30000, 60);
     let tools = engine.build_tools(true, None);

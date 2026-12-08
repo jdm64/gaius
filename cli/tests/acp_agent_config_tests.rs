@@ -13,7 +13,7 @@ use gaius::{
     agents::AgentDefinition,
     config::Config,
     harness::Harness,
-    skills::SkillIndex,
+    skills::SkillRepo,
 };
 use std::sync::Arc;
 
@@ -33,7 +33,7 @@ fn engine() -> ACPEngine {
         curr_agent: AgentDefinition::default().name,
         models: vec![],
         curr_model: Default::default(),
-        skills: SkillIndex::default(),
+        skills: SkillRepo::default(),
     }
 }
 

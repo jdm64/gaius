@@ -189,7 +189,7 @@ impl ToolEngine {
     }
 
     pub fn load_skill(&self, name: &str) -> ToolResult {
-        match self.skill_repo.find(name) {
+        match self.skill_repo.load_body(name) {
             Ok(body) => ToolResult::Text(body),
             Err(e) => ToolResult::Error(e.to_string()),
         }

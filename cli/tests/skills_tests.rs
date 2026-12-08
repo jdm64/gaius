@@ -1,7 +1,7 @@
 use gaius::{
     config::Config,
     dirs::Dirs,
-    skills::{SKILL_NAME_PATTERN, Skill, SkillIndex, SkillRepo},
+    skills::{SKILL_NAME_PATTERN, Skill, SkillRepo},
 };
 use regex::Regex;
 use std::{
@@ -146,7 +146,7 @@ fn test_parse_valid_skill() {
 
     assert_eq!(skill.name, "my-skill");
     assert_eq!(skill.description, "A test skill");
-    assert_eq!(skill.body, "Skill body content here.");
+    assert_eq!(skill.path, skill_dir);
 
     cleanup_test_dir(&dir);
 }
@@ -212,41 +212,39 @@ fn test_parse_skill_missing_fields() {
 }
 
 #[test]
-fn test_skill_repo_find() {
+fn test_skill_repo_find_loads_body_on_demand() {
+    let dir = test_skills_dir();
+    let skill_dir = dir.join("test");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: test\ndescription: A test skill\n---\n\nTest body",
+    )
+    .unwrap();
     let mut repo = SkillRepo::default();
-    repo.skills.insert(
-        "test".to_string(),
-        Skill {
-            name: "test".to_string(),
-            description: "A test skill".to_string(),
-            body: "Test body".to_string(),
-        },
-    );
-
-    assert!(repo.find("test").is_ok());
-    assert_eq!(repo.find("test").unwrap(), "Test body");
-    assert!(repo.find("nonexistent").is_err());
+    repo.insert(Skill {
+        name: "test".to_string(),
+        description: "A test skill".to_string(),
+        path: skill_dir,
+    });
+    assert_eq!(repo.load_body("test").unwrap(), "Test body");
+    assert!(repo.load_body("nonexistent").is_err());
+    cleanup_test_dir(&dir);
 }
 
 #[test]
 fn test_skill_repo_sys_prompt() {
     let mut repo = SkillRepo::default();
-    repo.skills.insert(
-        "alpha".to_string(),
-        Skill {
-            name: "alpha".to_string(),
-            description: "Alpha skill".to_string(),
-            body: "Alpha body".to_string(),
-        },
-    );
-    repo.skills.insert(
-        "beta".to_string(),
-        Skill {
-            name: "beta".to_string(),
-            description: "Beta skill".to_string(),
-            body: "Beta body".to_string(),
-        },
-    );
+    repo.insert(Skill {
+        name: "alpha".to_string(),
+        description: "Alpha skill".to_string(),
+        path: Default::default(),
+    });
+    repo.insert(Skill {
+        name: "beta".to_string(),
+        description: "Beta skill".to_string(),
+        path: Default::default(),
+    });
 
     let prompt = repo.sys_prompt().unwrap();
     assert!(prompt.contains("## Skills"));
@@ -318,10 +316,16 @@ fn test_load_skills_from_default_locations() {
     let repo = SkillRepo::load(&workspace, &Config::new()).unwrap();
 
     assert_eq!(repo.len(), 3);
-    assert_eq!(repo.find("gaius-global").unwrap(), "Body of gaius-global.");
-    assert_eq!(repo.find("agent-global").unwrap(), "Body of agent-global.");
     assert_eq!(
-        repo.find("agent-project").unwrap(),
+        repo.load_body("gaius-global").unwrap(),
+        "Body of gaius-global."
+    );
+    assert_eq!(
+        repo.load_body("agent-global").unwrap(),
+        "Body of agent-global."
+    );
+    assert_eq!(
+        repo.load_body("agent-project").unwrap(),
         "Body of agent-project."
     );
 }
@@ -350,11 +354,14 @@ fn test_load_skills_from_configured_global_dirs() {
 
     assert_eq!(repo.len(), 2);
     assert_eq!(
-        repo.find("absolute-global").unwrap(),
+        repo.load_body("absolute-global").unwrap(),
         "Body of absolute-global."
     );
-    assert_eq!(repo.find("tilde-global").unwrap(), "Body of tilde-global.");
-    assert!(repo.find("relative-global").is_err());
+    assert_eq!(
+        repo.load_body("tilde-global").unwrap(),
+        "Body of tilde-global."
+    );
+    assert!(repo.load_body("relative-global").is_err());
 }
 
 #[test]
@@ -380,14 +387,14 @@ fn test_load_skills_from_configured_project_dirs() {
     let repo = SkillRepo::load(&workspace, &config).unwrap();
 
     assert_eq!(
-        repo.find("agents-project").unwrap(),
+        repo.load_body("agents-project").unwrap(),
         "Body of agents-project."
     );
     assert_eq!(
-        repo.find("claude-project").unwrap(),
+        repo.load_body("claude-project").unwrap(),
         "Body of claude-project."
     );
-    assert!(repo.find("absolute-project").is_err());
+    assert!(repo.load_body("absolute-project").is_err());
 
     cleanup_test_dir(&workspace);
 }
@@ -417,28 +424,29 @@ fn test_project_skills_override_global_skills() {
     let repo = SkillRepo::load(&workspace, &config).unwrap();
 
     assert_eq!(repo.len(), 1);
-    assert_eq!(repo.find("shared-skill").unwrap(), "project body");
+    assert_eq!(repo.load_body("shared-skill").unwrap(), "project body");
     assert_eq!(
-        repo.skills["shared-skill"].description,
+        repo.get("shared-skill")
+            .map_or("invalid", |s| &s.description),
         "project description"
     );
 }
 
 #[test]
-fn test_skill_index_tracks_loaded_workspace() {
+fn test_skill_repo_tracks_loaded_workspace() {
     let first = fresh_temp_dir("index-first");
     let second = fresh_temp_dir("index-second");
     write_skill(&first.join(".agents/skills"), "index-alpha", "Alpha skill");
     write_skill(&second.join(".agents/skills"), "index-beta", "Beta skill");
 
     let config = Config::new();
-    let index = SkillIndex::load(&first, &config).unwrap();
+    let index = SkillRepo::load(&first, &config).unwrap();
     assert!(index.has("index-alpha"));
     assert!(!index.has("index-beta"));
     assert!(!index.needs_reload(&first));
     assert!(index.needs_reload(&second));
     let listed: Vec<String> = index
-        .list()
+        .list_descriptions()
         .into_iter()
         .map(|(name, _)| name.clone())
         .collect();
@@ -446,11 +454,11 @@ fn test_skill_index_tracks_loaded_workspace() {
     assert!(!listed.contains(&"index-beta".to_string()));
     assert!(listed.windows(2).all(|pair| pair[0] <= pair[1]));
 
-    let reloaded = SkillIndex::load(&second, &config).unwrap();
+    let reloaded = SkillRepo::load(&second, &config).unwrap();
     assert!(reloaded.has("index-beta"));
     assert!(!reloaded.has("index-alpha"));
     assert!(!reloaded.needs_reload(&second));
-    assert!(SkillIndex::default().needs_reload(&first));
+    assert!(SkillRepo::default().needs_reload(&first));
 
     cleanup_test_dir(&first);
     cleanup_test_dir(&second);

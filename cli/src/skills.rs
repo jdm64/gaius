@@ -18,7 +18,7 @@ const DESCRIPTION_MAX_LEN: usize = 1024;
 pub struct Skill {
     pub name: String,
     pub description: String,
-    pub body: String,
+    pub path: PathBuf,
 }
 
 impl PickListFilter for Skill {
@@ -30,48 +30,9 @@ impl PickListFilter for Skill {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct SkillIndex {
-    map: HashMap<String, String>,
-    workspace: Option<PathBuf>,
-}
-
-impl SkillIndex {
-    pub fn load(workspace: &Path, config: &Config) -> Result<Self, Box<dyn Error>> {
-        Ok(Self::from_repo(
-            SkillRepo::load(workspace, config)?,
-            workspace,
-        ))
-    }
-
-    fn from_repo(repo: SkillRepo, workspace: &Path) -> Self {
-        Self {
-            workspace: Some(workspace.to_path_buf()),
-            map: repo
-                .skills
-                .into_iter()
-                .map(|(name, skill)| (name, skill.description))
-                .collect(),
-        }
-    }
-
-    pub fn has(&self, name: &str) -> bool {
-        self.map.contains_key(name)
-    }
-
-    pub fn needs_reload(&self, workspace: &Path) -> bool {
-        self.workspace.as_deref() != Some(workspace)
-    }
-
-    pub fn list(&self) -> Vec<(&String, &String)> {
-        let mut skill_list: Vec<(&String, &String)> = self.map.iter().collect();
-        skill_list.sort_by_key(|(name, _)| *name);
-        skill_list
-    }
-}
-
-#[derive(Debug, Clone, Default)]
 pub struct SkillRepo {
-    pub skills: HashMap<String, Skill>,
+    skills: HashMap<String, Skill>,
+    workspace: Option<PathBuf>,
 }
 
 impl SkillRepo {
@@ -99,12 +60,27 @@ impl SkillRepo {
             dirs.push(workspace.join(path));
         }
 
-        let mut repo = Self::default();
+        let mut repo = Self {
+            workspace: Some(workspace.to_path_buf()),
+            ..Self::default()
+        };
         let name_regex = Regex::new(SKILL_NAME_PATTERN)?;
         for skills_dir in dirs {
             Self::load_dir(&mut repo, &skills_dir, &name_regex);
         }
         Ok(repo)
+    }
+
+    pub fn needs_reload(&self, workspace: &Path) -> bool {
+        self.workspace.as_deref() != Some(workspace)
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.skills.contains_key(name)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Skill> {
+        self.skills.get(name)
     }
 
     fn load_dir(repo: &mut Self, skills_dir: &Path, name_regex: &Regex) {
@@ -118,13 +94,10 @@ impl SkillRepo {
             if !path.is_dir() {
                 continue;
             }
-
             let dir_name = match path.file_name().and_then(|n| n.to_str()) {
                 Some(name) => name.to_string(),
                 None => continue,
             };
-
-            // Check for SKILL.md file
             let skill_file = path.join("SKILL.md");
             if !skill_file.exists() {
                 eprintln!(
@@ -133,11 +106,8 @@ impl SkillRepo {
                 );
                 continue;
             }
-
-            // Parse the SKILL.md file
             match Self::parse_skill_file(&skill_file, name_regex) {
                 Ok(skill) => {
-                    // Validate directory name matches skill name
                     if skill.name != dir_name {
                         eprintln!(
                             "Warning: Skill name '{}' does not match directory name '{}', skipping",
@@ -147,90 +117,72 @@ impl SkillRepo {
                     }
                     repo.skills.insert(skill.name.clone(), skill);
                 }
-                Err(e) => {
-                    eprintln!(
-                        "Warning: Failed to parse skill in '{}': {}",
-                        path.display(),
-                        e
-                    );
-                    continue;
-                }
+                Err(e) => eprintln!(
+                    "Warning: Failed to parse skill in '{}': {}",
+                    path.display(),
+                    e
+                ),
             }
         }
     }
 
-    pub fn find(&self, name: &str) -> Result<String, Box<dyn Error>> {
-        self.skills
+    /// Load the body only when a skill is requested by the tool engine.
+    pub fn load_body(&self, name: &str) -> Result<String, Box<dyn Error>> {
+        let skill = self
+            .skills
             .get(name)
-            .map(|skill| skill.body.clone())
-            .ok_or_else(|| format!("Skill '{}' not found", name).into())
+            .ok_or_else(|| format!("Skill '{}' not found", name))?;
+        let content = std::fs::read_to_string(skill.path.join("SKILL.md"))?;
+        let trimmed = content.trim();
+        let rest = trimmed
+            .strip_prefix("---")
+            .ok_or("Missing YAML frontmatter (file must start with ---)")?;
+        let end_idx = rest.find("\n---").ok_or("Unclosed YAML frontmatter")?;
+        Ok(rest[end_idx + 4..].trim().to_string())
     }
 
     pub fn sys_prompt(&self) -> Option<String> {
         if self.skills.is_empty() {
             return None;
         }
-
         let mut lines = vec!["## Skills".to_string()];
-
         let mut sorted_skills: Vec<&Skill> = self.skills.values().collect();
         sorted_skills.sort_by_key(|s| &s.name);
-
         for skill in sorted_skills {
             lines.push(format!("- {}: {}", skill.name, skill.description));
         }
-
         Some(lines.join("\n"))
     }
 
-    /// Parse a SKILL.md file with YAML frontmatter.
-    ///
-    /// Format:
-    /// ```markdown
-    /// ---
-    /// name: my-skill
-    /// description: Description of what this skill does
-    /// ---
-    ///
-    /// Body of the skill containing instructions, examples, etc.
-    /// ```
+    /// Parse and validate only the frontmatter; the body is not retained.
     pub fn parse_skill_file(path: &Path, name_regex: &Regex) -> Result<Skill, Box<dyn Error>> {
         let content = std::fs::read_to_string(path)?;
         let trimmed = content.trim();
-
         if !trimmed.starts_with("---") {
             return Err("Missing YAML frontmatter (file must start with ---)".into());
         }
-
         let rest = &trimmed[3..];
         let end_idx = rest.find("\n---").ok_or("Unclosed YAML frontmatter")?;
         let frontmatter = rest[..end_idx].trim();
-        let body = rest[end_idx + 4..].trim().to_string(); // skip "\n---" (4 chars)
-
         let mut name = None;
         let mut description = None;
-
         for line in frontmatter.lines() {
             let line = line.trim();
             if line.is_empty() {
                 continue;
             }
-
             let (key, value) = match line.split_once(':') {
                 Some((k, v)) => (k.trim(), v.trim()),
                 None => continue,
             };
-
             match key {
                 "name" => name = Some(value.to_string()),
                 "description" => description = Some(value.to_string()),
-                _ => {} // Ignore unknown fields
+                _ => {}
             }
         }
-
         let name = name.ok_or("Missing 'name' field in frontmatter")?;
         let description = description.ok_or("Missing 'description' field in frontmatter")?;
-
         if name.is_empty() || name.len() > SKILL_NAME_MAX_LEN {
             return Err(format!(
                 "Skill name must be 1-{} characters, got '{}' (len={})",
@@ -240,15 +192,9 @@ impl SkillRepo {
             )
             .into());
         }
-
         if !name_regex.is_match(&name) {
-            return Err(format!(
-                "Invalid skill name '{}': must be lowercase alphanumeric with single hyphen separators",
-                name
-            )
-            .into());
+            return Err(format!("Invalid skill name '{}': must be lowercase alphanumeric with single hyphen separators", name).into());
         }
-
         if description.is_empty() || description.len() > DESCRIPTION_MAX_LEN {
             return Err(format!(
                 "Description must be 1-{} characters, got '{}' (len={})",
@@ -258,11 +204,13 @@ impl SkillRepo {
             )
             .into());
         }
-
         Ok(Skill {
             name,
             description,
-            body,
+            path: path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
         })
     }
 
@@ -282,6 +230,16 @@ impl SkillRepo {
         let mut skills: Vec<Skill> = self.skills.values().cloned().collect();
         skills.sort_by(|a, b| a.name.cmp(&b.name));
         skills
+    }
+
+    pub fn list_descriptions(&self) -> Vec<(&String, &String)> {
+        let mut list: Vec<_> = self
+            .skills
+            .iter()
+            .map(|(name, skill)| (name, &skill.description))
+            .collect();
+        list.sort_by_key(|(name, _)| *name);
+        list
     }
 }
 

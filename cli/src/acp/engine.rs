@@ -14,7 +14,7 @@ use crate::{
     config::Config,
     models::{ModelDef, Models, ReasoningEffort},
     session::Session,
-    skills::SkillIndex,
+    skills::SkillRepo,
 };
 use agent_client_protocol::{Client, ConnectionTo, Error, Responder};
 use serde_json::json;
@@ -32,7 +32,7 @@ pub struct ACPEngine {
     pub models: Vec<ModelDef>,
     pub curr_model: ModelDef,
     pub curr_agent: String,
-    pub skills: SkillIndex,
+    pub skills: SkillRepo,
 }
 
 impl ACPEngine {
@@ -55,7 +55,7 @@ impl ACPEngine {
             curr_agent: AgentDefinition::default().name,
             models,
             curr_model: curr_model.unwrap_or_default(),
-            skills: SkillIndex::default(),
+            skills: SkillRepo::default(),
         };
         Ok(EngineSetup {
             engine,
@@ -65,14 +65,14 @@ impl ACPEngine {
 
     fn load_skills(&mut self, workspace: &Path) -> Result<(), Error> {
         if self.skills.needs_reload(workspace) {
-            self.skills = SkillIndex::load(workspace, &self.config)
+            self.skills = SkillRepo::load(workspace, &self.config)
                 .map_err(|err| Error::internal_error().data(err.to_string()))?;
         }
         Ok(())
     }
 
     pub fn get_skills(&self) -> Vec<(&String, &String)> {
-        self.skills.list()
+        self.skills.list_descriptions()
     }
 
     pub fn agent_config(&self) -> (String, Vec<String>) {
