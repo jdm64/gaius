@@ -22,6 +22,7 @@ pub mod rate_limit;
 pub mod render;
 pub mod selection;
 pub mod session;
+pub mod session_legacy;
 pub mod skills;
 pub mod theme;
 pub mod token_usage;

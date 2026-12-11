@@ -2,9 +2,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use super::{Harness, HarnessMsg};
-use crate::{token_usage::TokenUsageLedger, util::time_now};
-use genai::chat::{ChatMessage, ChatRequest, ChatRole, ContentPart, CustomPart, MessageContent};
+use super::{Harness, HarnessMsg, history_replay::MessageExt};
+use crate::util::time_now;
+use genai::chat::{
+    ChatMessage, ChatRequest, ChatRole, ContentPart, CustomPart, MessageContent, Usage,
+};
 use serde_json::json;
 use std::error::Error;
 
@@ -74,7 +76,6 @@ impl Harness {
 
     pub fn apply_compaction<F>(
         &mut self,
-        removed: usize,
         messages: Vec<ChatMessage>,
         summary_tokens: Option<i32>,
         on_event: &mut F,
@@ -82,15 +83,38 @@ impl Harness {
     where
         F: FnMut(HarnessMsg) -> Option<String>,
     {
+        // Re-estimate the context size from what survived: the summary
+        // plus the kept tail. Neither the stale pre-compaction total nor
+        // the summary request's own (side) usage may leak into this, or
+        // the compaction trigger would fire again on the fresh summary.
+        let summary_context_tokens =
+            summary_tokens.unwrap_or_else(|| messages.first().map_or(0, estimate_tokens));
+        let context_tokens = Some(
+            summary_context_tokens + messages.iter().skip(1).map(estimate_tokens).sum::<i32>(),
+        );
+        let old_message_len = self.history.messages.len();
+        let retained_len = messages.len().saturating_sub(1);
+        let removed = if retained_len <= old_message_len {
+            old_message_len - retained_len
+        } else {
+            // An unrelated replacement cannot contain an old tail.
+            old_message_len
+        };
+        self.metrics.compact(
+            summary_tokens,
+            context_tokens,
+            old_message_len,
+            removed,
+            messages.len(),
+        );
         self.history.messages = messages;
-        self.token_usage.compact(removed, summary_tokens);
         self.save_history()?;
         on_event(HarnessMsg::TokenUsage {
             prompt: None,
             response: None,
-            total: self.token_usage.total_tokens(),
+            total: self.metrics.totals.total_tokens(),
             size: self.client.model().context_len,
-            cost: self.token_usage.usage().total_cost(),
+            cost: self.metrics.totals.total_cost(),
         });
         Ok(())
     }
@@ -120,7 +144,7 @@ impl Compact {
     where
         F: FnMut(HarnessMsg) -> Option<String>,
     {
-        let Some(split) = Self::split_point(&harness.history().messages, harness.token_usage())
+        let Some(split) = Self::split_point(&harness.history().messages, &harness.metrics.usage)
         else {
             return Ok(CompactOutcome::NothingToCompact);
         };
@@ -147,13 +171,13 @@ impl Compact {
             };
 
         let compacted = Self::compact_history(&harness.history().messages, split, summary);
-        harness.apply_compaction(split, compacted, summary_tokens, on_event)?;
+        harness.apply_compaction(compacted, summary_tokens, on_event)?;
 
         Ok(CompactOutcome::Compacted)
     }
 
     fn should_compact(harness: &Harness) -> bool {
-        harness.token_usage().total_tokens().is_some_and(|tokens| {
+        harness.usage().total_tokens().is_some_and(|tokens| {
             tokens as f64 >= Self::context_len(harness) as f64 * COMPACT_THRESHOLD
         })
     }
@@ -165,9 +189,9 @@ impl Compact {
         }
     }
 
-    pub fn split_point(messages: &[ChatMessage], token_usage: &TokenUsageLedger) -> Option<usize> {
-        let mut split = token_usage.tail_start(COMPACT_TAIL_TOKENS)?;
-        while split > 0 && messages[split].role == ChatRole::Tool {
+    pub fn split_point(messages: &[ChatMessage], usages: &[Option<Usage>]) -> Option<usize> {
+        let mut split = tail_start(messages, usages, COMPACT_TAIL_TOKENS)?;
+        while split > 0 && split < messages.len() && messages[split].role == ChatRole::Tool {
             split -= 1;
         }
 
@@ -244,4 +268,111 @@ impl Compact {
 
         compacted
     }
+}
+
+pub fn estimate_tokens(message: &ChatMessage) -> i32 {
+    (message.size() / 4) as i32
+}
+
+/// A token range attributed to messages `[start, end)`.
+#[derive(Clone, Copy, Debug)]
+struct TokenSpan {
+    start: usize,
+    end: usize,
+    tokens: i32,
+}
+
+/// Find the first message index of the most recent `window_tokens` worth of
+/// conversation, using provider-reported usage where available.
+///
+/// Each response's `prompt_tokens` is the provider's context size at request
+/// time, so the delta from the previous response attributes the tokens added
+/// since then to that message range. `completion_tokens` belongs to the
+/// response message. Messages not covered by any span (older formats, a
+/// pending tail, a compaction summary) fall back to `estimate_tokens`.
+pub fn tail_start(
+    messages: &[ChatMessage],
+    usages: &[Option<Usage>],
+    window_tokens: i32,
+) -> Option<usize> {
+    if messages.is_empty() {
+        return None;
+    }
+
+    let mut spans: Vec<TokenSpan> = Vec::new();
+    let mut prev_prompt: Option<(usize, i32)> = None;
+
+    for (index, usage_opt) in usages.iter().take(messages.len()).enumerate() {
+        let Some(usage) = usage_opt else {
+            continue;
+        };
+        if let Some(prompt_tokens) = usage.prompt_tokens {
+            match prev_prompt {
+                Some((prev_index, prev_tokens)) if prev_index < index => {
+                    let delta = prompt_tokens - prev_tokens;
+                    if delta >= 0 {
+                        // A prompt on the synthetic summary is only the
+                        // pre-compaction baseline, not part of this span.
+                        let start = if prev_index == 0 && messages[0].has_compact_summary_marker() {
+                            1
+                        } else {
+                            prev_index
+                        };
+                        spans.push(TokenSpan {
+                            start,
+                            end: index,
+                            tokens: delta,
+                        });
+                    }
+                }
+                None if index > 0 => spans.push(TokenSpan {
+                    start: 0,
+                    end: index,
+                    tokens: prompt_tokens,
+                }),
+                _ => {}
+            }
+            prev_prompt = Some((index, prompt_tokens));
+        }
+        if let Some(completion_tokens) = usage.completion_tokens {
+            spans.push(TokenSpan {
+                start: index,
+                end: index + 1,
+                tokens: completion_tokens.max(0),
+            });
+        }
+    }
+
+    // Only fill gaps: a provider span already accounts for its whole range.
+    let mut covered = vec![false; messages.len()];
+    for span in &spans {
+        for slot in covered.iter_mut().take(span.end).skip(span.start) {
+            *slot = true;
+        }
+    }
+    for (index, message) in messages.iter().enumerate() {
+        if !covered[index] {
+            spans.push(TokenSpan {
+                start: index,
+                end: index + 1,
+                tokens: estimate_tokens(message),
+            });
+        }
+    }
+    spans.sort_by_key(|span| (span.end, span.start));
+
+    let mut split = messages.len();
+    let mut tokens = 0i32;
+    for span in spans.iter().rev() {
+        if span.end > split {
+            continue;
+        }
+        split = split.min(span.start);
+        tokens += span.tokens;
+        if tokens >= window_tokens {
+            break;
+        }
+    }
+
+    (split > 0 && split < messages.len()).then_some(split)
 }

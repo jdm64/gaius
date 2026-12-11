@@ -5,18 +5,20 @@
 use crate::{
     dirs::Dirs,
     input::picklist::{PickList, PickListFilter},
-    token_usage::{TokenUsageLedger, TokenUsageSpan, UsageInfo},
+    session_legacy::deserialize_v4,
+    token_usage::UsageTotals,
 };
 use chrono::{DateTime, Local};
-use genai::chat::{ChatMessage, ChatRole, MessageContent};
+use genai::chat::{ChatMessage, ChatRole, MessageContent, Usage};
 use rmp_serde::{Deserializer, Serializer};
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::Cell,
     collections::BTreeSet,
     env::current_dir,
     error::Error,
-    fs::{self, File},
-    io::BufReader,
+    fs::{self, File, OpenOptions},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     time::{self, SystemTime},
 };
@@ -28,7 +30,8 @@ pub struct SessionFile {
     pub name: String,
     pub proj_dir: PathBuf,
     pub messages: Vec<ChatMessage>,
-    pub token_usage: TokenUsageLedger,
+    pub usages: Vec<Option<Usage>>,
+    pub totals: UsageTotals,
 }
 
 impl SessionFile {
@@ -36,7 +39,9 @@ impl SessionFile {
         SessionFileRef {
             proj_dir: &self.proj_dir,
             messages: &self.messages,
-            token_usage: &self.token_usage,
+            totals: &self.totals,
+            usages: &self.usages,
+            blocks: &[],
         }
     }
 }
@@ -44,7 +49,52 @@ impl SessionFile {
 pub struct SessionFileRef<'a> {
     pub proj_dir: &'a PathBuf,
     pub messages: &'a Vec<ChatMessage>,
-    pub token_usage: &'a TokenUsageLedger,
+    pub totals: &'a UsageTotals,
+    pub usages: &'a [Option<Usage>],
+    pub blocks: &'a [SessionBlock],
+}
+
+impl<'a> SessionFileRef<'a> {
+    fn encode_blocks(&self) -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut out = Vec::new();
+        for block in self.blocks {
+            block.encode(&mut out)?;
+        }
+        Ok(out)
+    }
+}
+
+pub const SESSION_VERSION: i32 = 5;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum SessionBlock {
+    Title(String),
+    Workspace(PathBuf),
+    Request(Vec<ChatMessage>),
+    Response {
+        message: ChatMessage,
+        usage: Option<Usage>,
+        totals: UsageTotals,
+    },
+    Clear {
+        totals: UsageTotals,
+    },
+    Replace {
+        messages: Vec<ChatMessage>,
+        usages: Vec<Option<Usage>>,
+        totals: UsageTotals,
+    },
+}
+
+impl SessionBlock {
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
+        let mut buf = Vec::new();
+        let mut ser = Serializer::new(&mut buf).with_struct_map();
+        self.serialize(&mut ser)?;
+        out.extend_from_slice(&(buf.len() as u32).to_le_bytes());
+        out.extend_from_slice(&buf);
+        Ok(())
+    }
 }
 
 pub struct Session {
@@ -52,6 +102,9 @@ pub struct Session {
     pub name: Option<String>,
     pub proj: PathBuf,
     pub modified: SystemTime,
+    persisted_len: Cell<u64>,
+    log_version: Cell<i32>,
+    pub append_dirty: Cell<bool>,
 }
 
 pub enum SessionPickerRow {
@@ -168,6 +221,9 @@ impl Session {
             name: None,
             proj: project,
             modified: SystemTime::now(),
+            persisted_len: Cell::new(0),
+            log_version: Cell::new(0),
+            append_dirty: Cell::new(false),
         }
     }
 
@@ -178,6 +234,9 @@ impl Session {
             name: None,
             proj: current_dir().unwrap_or_default(),
             modified: SystemTime::now(),
+            persisted_len: Cell::new(0),
+            log_version: Cell::new(0),
+            append_dirty: Cell::new(false),
         })
     }
 
@@ -190,47 +249,171 @@ impl Session {
 
     pub fn fork(&mut self) {
         self.id = Some(Uuid::now_v7().to_string());
+        self.persisted_len.set(0);
+        self.log_version.set(0);
+        self.append_dirty.set(false);
     }
 
     pub fn deserialize_session(
         path: &Path,
         read_msgs: bool,
     ) -> Result<SessionFile, Box<dyn Error>> {
-        let file = File::open(path)?;
-        let buf = BufReader::new(file);
-        let mut des = Deserializer::new(buf);
+        Ok(Self::deserialize_inner(path, read_msgs)?.0)
+    }
 
-        let version: i32 = Deserialize::deserialize(&mut des)?;
-        let name: String = Deserialize::deserialize(&mut des)?;
-        let proj_dir = if version >= 4 {
-            Deserialize::deserialize(&mut des)?
-        } else {
-            current_dir().unwrap_or_default()
+    /// Returns the session file and the byte length of the validated prefix.
+    /// An incomplete final frame is ignored; a complete malformed frame is an error.
+    pub fn deserialize_inner(
+        path: &Path,
+        read_msgs: bool,
+    ) -> Result<(SessionFile, u64), Box<dyn Error>> {
+        let file = File::open(path)?;
+        let file_len = file.metadata()?.len();
+        Self::deserialize_reader(BufReader::new(file), file_len, read_msgs)
+    }
+
+    pub fn deserialize_reader<R: Read>(
+        reader: R,
+        file_len: u64,
+        read_msgs: bool,
+    ) -> Result<(SessionFile, u64), Box<dyn Error>> {
+        let mut reader = CountingReader {
+            inner: reader,
+            position: 0,
         };
-        let messages: Vec<ChatMessage>;
-        let token_usage: TokenUsageLedger;
-        if read_msgs {
-            messages = Deserialize::deserialize(&mut des)?;
-            if version >= 3 {
-                token_usage = Deserialize::deserialize(&mut des)?;
-            } else if version == 2 {
-                let v2: TokenUsageLedgerV2 = Deserialize::deserialize(&mut des)?;
-                token_usage = v2.into();
-            } else {
-                token_usage = TokenUsageLedger::default();
+        let version: i32 = {
+            let mut des = Deserializer::new(&mut reader);
+            Deserialize::deserialize(&mut des)?
+        };
+        match version {
+            SESSION_VERSION => Self::deserialize_v5(&mut reader, file_len, read_msgs, version),
+            ..SESSION_VERSION => deserialize_v4(&mut reader, file_len, read_msgs, version),
+            _ => Err(format!("unsupported session version {version}").into()),
+        }
+    }
+
+    fn deserialize_v5<R: Read>(
+        reader: &mut CountingReader<R>,
+        file_len: u64,
+        read_msgs: bool,
+        version: i32,
+    ) -> Result<(SessionFile, u64), Box<dyn Error>> {
+        let mut name = String::new();
+        let mut proj_dir = current_dir().unwrap_or_default();
+        let mut messages: Vec<ChatMessage> = Vec::new();
+        let mut usages: Vec<Option<Usage>> = Vec::new();
+        let mut totals = UsageTotals::default();
+        let mut good_len = reader.position;
+
+        while reader.position < file_len {
+            let frame_offset = reader.position;
+            if file_len - frame_offset < 4 {
+                break; // torn length prefix
             }
-        } else {
-            messages = Vec::new();
-            token_usage = TokenUsageLedger::default()
+            let mut prefix = [0; 4];
+            if let Err(error) = reader.read_exact(&mut prefix) {
+                if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                    break;
+                }
+                return Err(error.into());
+            }
+            let len = u32::from_le_bytes(prefix) as u64;
+            if len > file_len - reader.position {
+                break; // torn payload
+            }
+            // Don't reserve the declared length up front: the underlying file
+            // may be shorter than the length observed when it was opened.
+            let mut payload = Vec::new();
+            reader.take(len).read_to_end(&mut payload)?;
+            if (payload.len() as u64) < len {
+                break; // torn payload
+            }
+            let invalid_frame = |reason| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid session frame at byte {frame_offset}: {reason}"),
+                )
+            };
+            let mut remaining = payload.as_slice();
+            let block: SessionBlock =
+                Deserialize::deserialize(&mut Deserializer::new(&mut remaining))
+                    .map_err(|error| invalid_frame(error.to_string()))?;
+            if !remaining.is_empty() {
+                return Err(invalid_frame("trailing bytes after block".to_string()).into());
+            }
+            good_len = reader.position;
+
+            match block {
+                SessionBlock::Title(value) => name = value,
+                SessionBlock::Workspace(value) => {
+                    proj_dir = value;
+                    if !read_msgs {
+                        // Report only the prefix actually consumed,
+                        // so a torn tail after Workspace is not
+                        // mistaken for a known-good append point.
+                        return Ok((
+                            SessionFile {
+                                _ver: version,
+                                name,
+                                proj_dir,
+                                messages,
+                                totals,
+                                usages,
+                            },
+                            good_len,
+                        ));
+                    }
+                }
+                SessionBlock::Request(delta) => {
+                    usages.resize(usages.len() + delta.len(), None);
+                    messages.extend(delta);
+                }
+                SessionBlock::Response {
+                    message,
+                    usage: resp_usage,
+                    totals: resp_totals,
+                } => {
+                    messages.push(message);
+                    usages.push(resp_usage);
+                    totals = resp_totals;
+                }
+                SessionBlock::Clear {
+                    totals: cleared_usage,
+                } => {
+                    messages.clear();
+                    usages.clear();
+                    totals = cleared_usage;
+                }
+                SessionBlock::Replace {
+                    messages: replacement_messages,
+                    usages: replacement_usages,
+                    totals: replacement_usage,
+                } => {
+                    messages = replacement_messages;
+                    usages = replacement_usages;
+                    usages.resize(messages.len(), None);
+                    totals = replacement_usage;
+                }
+            }
         }
 
-        Ok(SessionFile {
-            _ver: version,
-            name,
-            proj_dir,
-            messages,
-            token_usage,
-        })
+        Ok((
+            SessionFile {
+                _ver: version,
+                name,
+                proj_dir,
+                messages,
+                totals,
+                usages,
+            },
+            good_len,
+        ))
+    }
+
+    pub fn encode_version(mut out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
+        let mut ser = Serializer::new(&mut out);
+        SESSION_VERSION.serialize(&mut ser)?;
+        Ok(())
     }
 
     pub fn serialize_session(
@@ -242,19 +425,34 @@ impl Session {
             std::fs::create_dir_all(parent)?;
         }
 
-        let file = File::create(path)?;
-        let mut ser = Serializer::new(file).with_struct_map();
-
-        4.serialize(&mut ser)?;
         let name = self
             .name
             .clone()
             .unwrap_or_else(|| Self::derived_name(session_file.messages));
-        name.serialize(&mut ser)?;
-        session_file.proj_dir.serialize(&mut ser)?;
-        session_file.messages.serialize(&mut ser)?;
-        session_file.token_usage.serialize(&mut ser)?;
+        let mut usages = session_file.usages.to_vec();
+        usages.resize(session_file.messages.len(), None);
+        let blocks = [
+            SessionBlock::Title(name),
+            SessionBlock::Workspace(session_file.proj_dir.clone()),
+            SessionBlock::Replace {
+                messages: session_file.messages.clone(),
+                usages,
+                totals: session_file.totals.clone(),
+            },
+        ];
 
+        let mut buf = Vec::new();
+        Self::encode_version(&mut buf)?;
+        for block in blocks {
+            block.encode(&mut buf)?;
+        }
+
+        let mut file = File::create(path)?;
+        file.write_all(&buf)?;
+        file.sync_all()?;
+        self.persisted_len.set(buf.len() as u64);
+        self.log_version.set(SESSION_VERSION);
+        self.append_dirty.set(false);
         Ok(())
     }
 
@@ -265,9 +463,14 @@ impl Session {
 
         let path = Dirs::session_file(session_id.as_str())?;
         if path.is_file() {
-            let file = Self::deserialize_session(path.as_path(), true)?;
+            let (file, good_len) = Self::deserialize_inner(path.as_path(), true)?;
             self.proj = file.proj_dir.clone();
             self.name = Some(file.name.clone());
+            self.log_version.set(file._ver);
+            self.persisted_len.set(good_len);
+            self.append_dirty.set(false);
+            // Loading is read-only. A later append can revalidate and remove
+            // an incomplete tail before writing.
             Ok(file)
         } else {
             Ok(SessionFile {
@@ -281,9 +484,51 @@ impl Session {
     pub fn save(&self, session_file: SessionFileRef) -> Result<(), Box<dyn Error>> {
         if let Some(session_id) = &self.id {
             let path = Dirs::session_file(session_id.as_str())?;
-            self.serialize_session(path.as_path(), session_file)?;
+            self.save_to(path.as_path(), session_file)?;
+        }
+        Ok(())
+    }
+
+    /// Save to an explicit path. Used by `save` and by tests; `save_history`
+    /// in the harness normally goes through `save`.
+    pub fn save_to(&self, path: &Path, session_file: SessionFileRef) -> Result<(), Box<dyn Error>> {
+        if !path.is_file() || self.log_version.get() != SESSION_VERSION {
+            let tmp_path = path.with_extension("tmp");
+            self.serialize_session(tmp_path.as_path(), session_file)?;
+            fs::rename(tmp_path, path)?;
+            return Ok(());
         }
 
+        let buf = session_file.encode_blocks()?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+
+        let file_len = fs::metadata(path)?.len();
+        let persisted_len = self.persisted_len.get();
+        // Only truncate to the remembered offset when retrying our own failed
+        // append. Otherwise the file may have been replaced by a rename (or
+        // extended elsewhere), so an old offset is not a valid frame boundary.
+        let good_len = if self.append_dirty.get() && persisted_len <= file_len {
+            persisted_len
+        } else if persisted_len == 0 || persisted_len != file_len {
+            Self::deserialize_inner(path, true)?.1
+        } else {
+            persisted_len
+        };
+        if good_len != file_len {
+            let f = OpenOptions::new().write(true).open(path)?;
+            f.set_len(good_len)?;
+        }
+        // Remember the base before writing so a retry discards the entire
+        // batch, including any complete frames written before an error.
+        self.persisted_len.set(good_len);
+        let mut f = OpenOptions::new().append(true).open(path)?;
+        self.append_dirty.set(true);
+        f.write_all(&buf)?;
+        f.sync_all()?;
+        self.persisted_len.set(good_len + buf.len() as u64);
+        self.append_dirty.set(false);
         Ok(())
     }
 
@@ -317,6 +562,9 @@ impl Session {
                                     name: Some(data.name),
                                     proj: data.proj_dir,
                                     modified,
+                                    persisted_len: Cell::new(0),
+                                    log_version: Cell::new(data._ver),
+                                    append_dirty: Cell::new(false),
                                 },
                             ))
                         } else {
@@ -396,7 +644,7 @@ impl Session {
             "name": data.name,
             "proj_dir": data.proj_dir,
             "messages": data.messages,
-            "token_usage": data.token_usage,
+            "usage": data.totals,
         });
 
         let json = serde_json::to_string_pretty(&export_data)?;
@@ -407,7 +655,7 @@ impl Session {
             .map_or(session_id.clone(), |f| f.to_string_lossy().to_string()))
     }
 
-    fn derived_name(messages: &[ChatMessage]) -> String {
+    pub fn derived_name(messages: &[ChatMessage]) -> String {
         fn first_text(content: &MessageContent) -> Option<String> {
             content.first_text().map(|s| s.to_string())
         }
@@ -426,25 +674,15 @@ impl Session {
     }
 }
 
-#[derive(Deserialize)]
-struct TokenUsageLedgerV2 {
-    spans: Vec<TokenUsageSpan>,
-    last_prompt_tokens: Option<i32>,
-    last_prompt_index: Option<usize>,
-    last_total_tokens: Option<i32>,
+pub struct CountingReader<R> {
+    inner: R,
+    position: u64,
 }
 
-impl From<TokenUsageLedgerV2> for TokenUsageLedger {
-    fn from(v2: TokenUsageLedgerV2) -> Self {
-        TokenUsageLedger {
-            spans: v2.spans,
-            last_prompt_tokens: v2.last_prompt_tokens,
-            last_prompt_index: v2.last_prompt_index,
-            usage: UsageInfo {
-                context_tokens: v2.last_total_tokens,
-                session_input: v2.last_prompt_tokens,
-                ..Default::default()
-            },
-        }
+impl<R: Read> Read for CountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.position += n as u64;
+        Ok(n)
     }
 }

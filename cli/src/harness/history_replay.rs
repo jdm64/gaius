@@ -4,9 +4,8 @@
 
 use crate::{
     diff_view::DiffView,
-    harness::{Harness, HarnessMsg},
+    harness::{Harness, HarnessMsg, metrics::SessionMetrics},
     models::ModelDef,
-    token_usage::TokenUsageLedger,
     tool_engine::ToolStatus,
 };
 use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart};
@@ -23,7 +22,7 @@ impl Harness {
     {
         replay_messages(
             &self.history.messages,
-            &self.token_usage,
+            &self.metrics,
             self.client.model(),
             on_event,
         );
@@ -100,7 +99,7 @@ impl MessageExt for ChatMessage {
 /// both live turns and previously-saved history.
 pub fn replay_messages<F>(
     history: &[ChatMessage],
-    token_usage: &TokenUsageLedger,
+    metrics: &SessionMetrics,
     model: &ModelDef,
     mut on_event: F,
 ) where
@@ -144,7 +143,7 @@ pub fn replay_messages<F>(
                         });
                     }
                 }
-                token_usage.emit_usage(index, model, &mut on_event);
+                metrics.emit_synthetic_usage(index, model, &mut on_event);
             }
             ChatRole::Assistant => {
                 let text = message.content.texts().join("");
@@ -177,7 +176,7 @@ pub fn replay_messages<F>(
                         content: text,
                     });
                 }
-                token_usage.emit_usage(index, model, &mut on_event);
+                metrics.emit_response_usage(index, model, &mut on_event);
 
                 // Match consecutive Tool-role response messages to the pending
                 // tool calls in order.
@@ -211,7 +210,7 @@ pub fn replay_messages<F>(
                         }
                     }
                     next_msg.emit_diff_markers(&mut on_event);
-                    token_usage.emit_usage(next_index, model, &mut on_event);
+                    metrics.emit_synthetic_usage(next_index, model, &mut on_event);
                 }
 
                 // Any remaining unmatched calls — emit with empty result so
@@ -247,11 +246,11 @@ pub fn replay_messages<F>(
                     });
                 }
                 message.emit_diff_markers(&mut on_event);
-                token_usage.emit_usage(index, model, &mut on_event);
+                metrics.emit_synthetic_usage(index, model, &mut on_event);
             }
             ChatRole::System => {
                 pending_tool_calls.clear();
-                token_usage.emit_usage(index, model, &mut on_event);
+                metrics.emit_synthetic_usage(index, model, &mut on_event);
             }
         }
     }

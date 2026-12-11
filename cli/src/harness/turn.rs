@@ -173,8 +173,13 @@ impl Harness {
             .messages
             .push(ChatMessage::assistant(response.content.clone()));
 
-        let response_idx = self.history.messages.len() - 1;
-        self.record_usage(prompt_idx, response_idx, Some(response.usage), on_event);
+        self.metrics.record_usage(
+            prompt_idx,
+            Some(response.usage),
+            &self.history.messages,
+            self.client.model(),
+            on_event,
+        );
 
         Ok(response.content.into_tool_calls())
     }
@@ -233,11 +238,11 @@ impl Harness {
                 .with_reasoning_content(stream_end.captured_reasoning_content.clone()),
         );
 
-        let response_idx = self.history.messages.len() - 1;
-        self.record_usage(
+        self.metrics.record_usage(
             prompt_idx,
-            response_idx,
             stream_end.captured_usage,
+            &self.history.messages,
+            self.client.model(),
             on_event,
         );
 

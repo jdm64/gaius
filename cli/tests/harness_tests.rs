@@ -3,12 +3,16 @@ use gaius::{
     config::Config,
     diff_view::{DiffHunk, DiffLine, DiffLineKind, DiffView},
     harness::{
-        Harness, HarnessMsg, UserRequest, compact::Compact, history_replay,
+        Harness, HarnessMsg, UserRequest,
+        compact::{Compact, estimate_tokens},
+        history_replay,
+        metrics::SessionMetrics,
         prompt_queue::PromptQueue,
     },
     models::{ModelDef, TokenPrice},
     rate_limit::{is_rate_limit_error, is_webc_rate_limit},
-    token_usage::{TokenUsageLedger, TokenUsageSpan},
+    session::SessionFile,
+    token_usage::UsageTotals,
     tool_engine::ToolStatus,
     tools::ToolName,
 };
@@ -22,13 +26,30 @@ use reqwest::{StatusCode, header::HeaderMap};
 use serde_json::json;
 use std::sync::{Arc, atomic::AtomicU32};
 
-fn replay_events(messages: Vec<ChatMessage>) -> Vec<HarnessMsg> {
+fn replay_events_with_usage(
+    messages: &[ChatMessage],
+    response_usages: Vec<Option<Usage>>,
+    totals: UsageTotals,
+    model: &ModelDef,
+) -> Vec<HarnessMsg> {
     let mut events = Vec::new();
-    let usage = TokenUsageLedger::default();
-    history_replay::replay_messages(&messages, &usage, &ModelDef::default(), |event| {
-        events.push(event)
-    });
+    let session_file = SessionFile {
+        usages: response_usages,
+        totals,
+        ..SessionFile::default()
+    };
+    let metrics = SessionMetrics::new(&session_file);
+    history_replay::replay_messages(messages, &metrics, model, |event| events.push(event));
     events
+}
+
+fn replay_events(messages: Vec<ChatMessage>) -> Vec<HarnessMsg> {
+    replay_events_with_usage(
+        &messages,
+        Vec::new(),
+        UsageTotals::default(),
+        &ModelDef::default(),
+    )
 }
 
 #[test]
@@ -223,11 +244,9 @@ fn replay_tool_error_marker_absent_defaults_false() {
 }
 
 #[test]
-fn token_usage_records_initial_prompt_as_baseline() {
-    let mut ledger = TokenUsageLedger::default();
-    let spans = ledger.record(
-        1,
-        1,
+fn usage_info_accumulates_running_totals() {
+    let mut usage = UsageTotals::default();
+    usage.add(
         &Usage {
             prompt_tokens: Some(100),
             completion_tokens: Some(25),
@@ -236,26 +255,43 @@ fn token_usage_records_initial_prompt_as_baseline() {
         },
         None,
     );
+    usage.add(
+        &Usage {
+            prompt_tokens: Some(210),
+            completion_tokens: Some(50),
+            ..Usage::default()
+        },
+        None,
+    );
 
-    assert_eq!(spans.len(), 2);
-    assert_eq!(
-        spans[0],
-        TokenUsageSpan {
-            start: 0,
-            end: 1,
-            prompt: Some(100),
-            response: None,
-        }
+    // context reflects the most recent request; session totals accumulate
+    assert_eq!(usage.context_tokens, Some(260));
+    assert_eq!(usage.context_turns, Some(2));
+    assert_eq!(usage.session_input, Some(310));
+    assert_eq!(usage.session_output, Some(75));
+    assert_eq!(usage.session_turns, Some(2));
+    assert_eq!(usage.total_tokens(), Some(260));
+}
+
+#[test]
+fn usage_info_clear_resets_context_but_keeps_session_totals() {
+    let mut usage = UsageTotals::default();
+    usage.add(
+        &Usage {
+            prompt_tokens: Some(100),
+            completion_tokens: Some(25),
+            ..Usage::default()
+        },
+        None,
     );
-    assert_eq!(
-        spans[1],
-        TokenUsageSpan {
-            start: 1,
-            end: 2,
-            prompt: None,
-            response: Some(25),
-        }
-    );
+
+    usage.clear();
+
+    assert_eq!(usage.context_tokens, None);
+    assert_eq!(usage.context_turns, None);
+    assert_eq!(usage.session_input, Some(100));
+    assert_eq!(usage.session_output, Some(25));
+    assert_eq!(usage.session_turns, Some(1));
 }
 
 fn sample_diff() -> DiffView {
@@ -284,51 +320,6 @@ fn sample_diff() -> DiffView {
             ],
         }],
     }
-}
-
-#[test]
-fn token_usage_records_prompt_delta_for_message_range() {
-    let mut ledger = TokenUsageLedger::default();
-    ledger.record(
-        1,
-        1,
-        &Usage {
-            prompt_tokens: Some(100),
-            completion_tokens: Some(25),
-            ..Usage::default()
-        },
-        None,
-    );
-
-    let spans = ledger.record(
-        4,
-        4,
-        &Usage {
-            prompt_tokens: Some(210),
-            completion_tokens: Some(50),
-            ..Usage::default()
-        },
-        None,
-    );
-
-    assert_eq!(
-        spans[0],
-        TokenUsageSpan {
-            start: 1,
-            end: 4,
-            prompt: Some(110),
-            response: None,
-        }
-    );
-    assert_eq!(
-        spans[1],
-        TokenUsageSpan {
-            start: 4,
-            end: 5,
-            prompt: None,
-            response: Some(50),
-        }
-    );
 }
 
 fn webc_429() -> WebcError {
@@ -580,73 +571,25 @@ fn genai_rate_limit_false_for_chat_response_empty_body() {
     assert!(!is_rate_limit_error(&err));
 }
 
-fn usage_span(
-    start: usize,
-    end: usize,
-    prompt: Option<i32>,
-    response: Option<i32>,
-) -> TokenUsageSpan {
-    TokenUsageSpan {
-        start,
-        end,
-        prompt,
-        response,
-    }
-}
-
-fn ledger_with_spans(spans: Vec<TokenUsageSpan>) -> TokenUsageLedger {
-    TokenUsageLedger {
-        spans,
-        ..TokenUsageLedger::default()
-    }
-}
-
-#[test]
-fn tail_start_searches_back_over_the_token_window() {
-    // spans as recorded per turn: prompt range followed by the assistant reply
-    let ledger = ledger_with_spans(vec![
-        usage_span(0, 1, Some(10_000), None),
-        usage_span(1, 2, None, Some(500)),
-        usage_span(1, 3, Some(10_000), None),
-        usage_span(3, 4, None, Some(500)),
-        usage_span(3, 5, Some(10_000), None),
-        usage_span(5, 6, None, Some(500)),
-    ]);
-
-    assert_eq!(ledger.tail_start(20_000), Some(1));
-}
-
-#[test]
-fn tail_start_none_when_history_fits_the_window() {
-    let ledger = ledger_with_spans(vec![
-        usage_span(0, 1, Some(10_000), None),
-        usage_span(1, 2, None, Some(500)),
-    ]);
-
-    assert_eq!(ledger.tail_start(24_000), None);
-    assert_eq!(TokenUsageLedger::default().tail_start(24_000), None);
+fn big_user(chars: usize) -> ChatMessage {
+    ChatMessage::user("x".repeat(chars))
 }
 
 #[test]
 fn split_point_searches_back_from_the_end() {
+    // each big message estimates to ~10k tokens (chars / 4); the last
+    // three already cover the 24k tail window
     let messages = vec![
         ChatMessage::user("one"),
         ChatMessage::assistant("two"),
         ChatMessage::user("three"),
         ChatMessage::assistant("four"),
-        ChatMessage::user("five"),
-        ChatMessage::assistant("six"),
-        ChatMessage::user("seven"),
+        big_user(40_000),
+        ChatMessage::assistant("y".repeat(40_000)),
+        ChatMessage::user("z".repeat(40_000)),
     ];
-    let ledger = ledger_with_spans(vec![
-        usage_span(0, 2, Some(5_000), None),
-        usage_span(2, 4, Some(5_000), None),
-        usage_span(4, 7, Some(25_000), None),
-    ]);
 
-    // the last three messages already cover the searched back tokens
-    assert_eq!(ledger.tail_start(24_000), Some(4));
-    assert_eq!(Compact::split_point(&messages, &ledger), Some(4));
+    assert_eq!(Compact::split_point(&messages, &[]), Some(4));
 }
 
 #[test]
@@ -661,27 +604,51 @@ fn split_point_keeps_tool_call_with_its_result() {
             thought_signatures: None,
         }])),
         ChatMessage::tool(MessageContent::from_tool_responses(vec![
-            ToolResponse::new("call-1", "file contents"),
+            ToolResponse::new("call-1", "f".repeat(120_000)),
         ])),
         ChatMessage::user("three"),
         ChatMessage::assistant("four"),
     ];
-    // the search back lands on the tool response message
-    let ledger = ledger_with_spans(vec![
-        usage_span(0, 3, Some(5_000), None),
-        usage_span(3, 6, Some(25_000), None),
-    ]);
+    // the search back lands on the tool response message (its size alone
+    // covers the window), so the split moves back to the tool call
+    assert_eq!(Compact::split_point(&messages, &[]), Some(2));
+}
 
-    assert_eq!(ledger.tail_start(24_000), Some(3));
-    assert_eq!(Compact::split_point(&messages, &ledger), Some(2));
+#[test]
+fn split_point_uses_provider_prompt_deltas_when_available() {
+    // The messages are tiny, so content estimates alone would never fill the
+    // tail window; the provider's 29k prompt delta must drive the cut back
+    // to the previous response.
+    let messages = vec![
+        ChatMessage::user("a"),
+        ChatMessage::assistant("b"),
+        ChatMessage::user("c"),
+        ChatMessage::assistant("d"),
+    ];
+    let usages = vec![
+        None,
+        Some(Usage {
+            prompt_tokens: Some(1_000),
+            completion_tokens: Some(10),
+            ..Usage::default()
+        }),
+        None,
+        Some(Usage {
+            prompt_tokens: Some(30_000),
+            completion_tokens: Some(10),
+            ..Usage::default()
+        }),
+    ];
+
+    assert_eq!(Compact::split_point(&messages, &usages), Some(1));
+    assert_eq!(Compact::split_point(&messages, &[]), None);
 }
 
 #[test]
 fn split_point_none_without_history_to_compact() {
     let messages = vec![ChatMessage::user("one"), ChatMessage::assistant("two")];
-    let ledger = ledger_with_spans(vec![usage_span(0, 2, Some(30_000), None)]);
-
-    assert_eq!(Compact::split_point(&messages, &ledger), None);
+    assert_eq!(Compact::split_point(&messages, &[]), None);
+    assert_eq!(Compact::split_point(&[], &[]), None);
 }
 
 #[test]
@@ -741,102 +708,93 @@ fn compacted_history_is_summary_followed_by_tail() {
 }
 
 #[test]
-fn ledger_compact_drops_removed_spans_and_shifts_the_tail() {
-    let mut ledger = ledger_with_spans(vec![
-        usage_span(0, 2, Some(100), None),
-        usage_span(2, 3, None, Some(20)),
-        usage_span(2, 5, Some(120), None),
-        usage_span(5, 6, None, Some(50)),
-    ]);
-
-    ledger.compact(4, None);
-
-    assert_eq!(
-        ledger.spans,
-        vec![
-            // the prompt span [2, 5) straddles the removed messages, so it is
-            // clipped to the kept tail instead of reaching over the summary
-            usage_span(1, 2, Some(120), None),
-            usage_span(2, 3, None, Some(50)),
-        ]
-    );
-    assert_eq!(ledger.last_prompt_tokens, None);
-    assert_eq!(ledger.last_prompt_index, None);
-}
-
-#[test]
-fn compact_records_the_summary_as_the_first_message() {
-    let mut ledger = ledger_with_spans(vec![
-        usage_span(0, 2, Some(100), None),
-        usage_span(2, 5, Some(120), None),
-        usage_span(5, 6, None, Some(50)),
-    ]);
-
-    ledger.compact(4, Some(30));
-
-    // the summary cost is the span of the first message and sits in front so
-    // the spans stay ordered by message index
-    assert_eq!(
-        ledger.spans,
-        vec![
-            usage_span(0, 1, None, Some(30)),
-            usage_span(1, 2, Some(120), None),
-            usage_span(2, 3, None, Some(50)),
-        ]
-    );
-    // the span ordering still lets the tail search back over the history
-    assert_eq!(ledger.tail_start(50), Some(2));
-    // and the summary cost is replayed as the usage of the first message
-    let summary_usage: Vec<_> = ledger.spans_after_message(0).collect();
-    assert_eq!(summary_usage.len(), 1);
-    assert_eq!(summary_usage[0].response, Some(30));
-}
-
-#[test]
-fn compact_without_usage_records_no_summary_span() {
-    let mut ledger = ledger_with_spans(vec![usage_span(2, 5, Some(120), None)]);
-
-    ledger.compact(4, None);
-
-    assert_eq!(ledger.spans, vec![usage_span(1, 2, Some(120), None)]);
-}
-
-#[test]
-fn compact_reestimates_context_from_the_surviving_spans() {
-    // a 128k model whose last request reported a 119k context
-    let mut ledger = ledger_with_spans(vec![
-        usage_span(0, 2, Some(70_000), None),
-        usage_span(2, 3, None, Some(1_000)),
-        usage_span(2, 4, Some(25_000), None),
-        usage_span(4, 5, None, Some(1_000)),
-        usage_span(4, 6, Some(20_000), None),
-        usage_span(6, 7, None, Some(2_000)),
-    ]);
-    ledger.usage.context_tokens = Some(119_000);
-
-    // the summary request itself: 95k in, 3k out
-    ledger.record_side_usage(
+fn compact_reestimates_context_from_the_surviving_tail() {
+    let mut harness = Harness::new_without_session(&Config::default()).unwrap();
+    // a side request (the summary call itself) counts towards the session
+    harness.record_side_usage(
         &Usage {
             prompt_tokens: Some(95_000),
             completion_tokens: Some(3_000),
             ..Usage::default()
         },
-        None,
+        &mut |_| None,
     );
-    ledger.compact(2, Some(3_000));
+
+    let tail = big_user(40_000);
+    let summary = ChatMessage::user("summary");
+    let expected_tail_tokens = estimate_tokens(&tail);
+    harness
+        .apply_compaction(vec![summary, tail], Some(3_000), &mut |_| None)
+        .unwrap();
 
     // neither the stale pre-compaction total nor the summary request's own
-    // usage may survive as the context size, or the trigger would fire again
-    // and re-summarize the fresh summary. The estimate covers the summary
-    // plus the kept tail only.
-    assert_eq!(ledger.total_tokens(), Some(52_000));
+    // prompt may survive as the context size, or the trigger would fire
+    // again and re-summarize the fresh summary
+    assert_eq!(
+        harness.usage().context_tokens,
+        Some(3_000 + expected_tail_tokens)
+    );
+    // ...but the side usage still counts towards the session totals
+    assert_eq!(harness.usage().session_input, Some(95_000));
+    assert_eq!(harness.usage().session_output, Some(3_000));
 }
 
 #[test]
-fn side_usage_counts_towards_the_session_without_spans() {
-    let mut ledger = ledger_with_spans(vec![usage_span(0, 2, Some(100), None)]);
+fn compact_estimates_summary_when_provider_usage_is_missing() {
+    let mut harness = Harness::new_without_session(&Config::default()).unwrap();
+    let summary = ChatMessage::user("a substantial compacted summary".repeat(20));
+    let tail = ChatMessage::user("retained messages".repeat(10));
+    let expected = estimate_tokens(&summary) + estimate_tokens(&tail);
+    harness
+        .apply_compaction(vec![summary, tail], None, &mut |_| None)
+        .unwrap();
 
-    ledger.record_side_usage(
+    assert_eq!(harness.usage().context_tokens, Some(expected));
+    // An estimate is not a provider-reported completion or session cost.
+    assert_eq!(harness.usage().session_output, None);
+    let mut events = Vec::new();
+    harness.replay_history(|event| events.push(event));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, HarnessMsg::TokenUsage { .. }))
+    );
+}
+
+#[test]
+fn compact_summary_replays_with_its_completion_tokens() {
+    let mut harness = Harness::new_without_session(&Config::default()).unwrap();
+    harness
+        .apply_compaction(
+            vec![ChatMessage::user("summary"), ChatMessage::user("three")],
+            Some(30),
+            &mut |_| None,
+        )
+        .unwrap();
+
+    let mut events = Vec::new();
+    harness.replay_history(|event| events.push(event));
+
+    // the summary's tokens are replayed as the usage of the first message
+    let usage: Vec<_> = events
+        .into_iter()
+        .filter(|event| matches!(event, HarnessMsg::TokenUsage { .. }))
+        .collect();
+    assert_eq!(usage.len(), 1);
+    assert!(matches!(
+        usage[0],
+        HarnessMsg::TokenUsage {
+            prompt: None,
+            response: Some(30),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn side_usage_counts_towards_the_session_totals_only() {
+    let mut usage = UsageTotals::default();
+    usage.add_side(
         &Usage {
             prompt_tokens: Some(900),
             completion_tokens: Some(40),
@@ -845,28 +803,24 @@ fn side_usage_counts_towards_the_session_without_spans() {
         None,
     );
 
-    // the compaction request has no place in the history, so no spans
-    assert_eq!(ledger.spans, vec![usage_span(0, 2, Some(100), None)]);
-    assert_eq!(ledger.usage.session_input, Some(900));
-    assert_eq!(ledger.usage.session_output, Some(40));
-    assert_eq!(ledger.usage.session_turns, Some(1));
+    assert_eq!(usage.session_input, Some(900));
+    assert_eq!(usage.session_output, Some(40));
+    assert_eq!(usage.session_turns, Some(1));
     // and it says nothing about the size of the current context
-    assert_eq!(ledger.usage.context_tokens, None);
-    assert_eq!(ledger.usage.context_turns, None);
-    assert_eq!(ledger.last_prompt_tokens, None);
-    assert_eq!(ledger.last_prompt_index, None);
+    assert_eq!(usage.context_tokens, None);
+    assert_eq!(usage.context_turns, None);
 }
 
 #[test]
 fn side_usage_accumulates_cost() {
-    let mut ledger = TokenUsageLedger::default();
+    let mut usage = UsageTotals::default();
     let pricing = TokenPrice {
         price_in: Some(0.001),
         price_read: Some(0.0001),
         price_out: Some(0.002),
     };
 
-    ledger.record_side_usage(
+    usage.add_side(
         &Usage {
             prompt_tokens: Some(1_000),
             completion_tokens: Some(100),
@@ -875,7 +829,6 @@ fn side_usage_accumulates_cost() {
         Some(&pricing),
     );
 
-    let usage = ledger.usage();
     assert_eq!(usage.cost_in, Some(1.0));
     assert_eq!(usage.cost_out, Some(0.2));
     assert_eq!(usage.total_cost(), Some(1.2));
@@ -883,17 +836,25 @@ fn side_usage_accumulates_cost() {
 
 #[test]
 fn replayed_usage_events_carry_the_model_context_size() {
-    let mut ledger = ledger_with_spans(vec![usage_span(0, 1, None, Some(42))]);
-    ledger.usage.context_tokens = Some(42);
+    let totals = UsageTotals {
+        context_tokens: Some(42),
+        ..UsageTotals::default()
+    };
     let model = ModelDef {
         context_len: Some(128_000),
         ..ModelDef::default()
     };
-    let mut events = Vec::new();
+    let response_usages = vec![Some(Usage {
+        completion_tokens: Some(42),
+        ..Usage::default()
+    })];
 
-    history_replay::replay_messages(&[ChatMessage::assistant("hi")], &ledger, &model, |event| {
-        events.push(event)
-    });
+    let events = replay_events_with_usage(
+        &[ChatMessage::assistant("hi")],
+        response_usages,
+        totals,
+        &model,
+    );
 
     let usage: Vec<_> = events
         .into_iter()
@@ -908,6 +869,192 @@ fn replayed_usage_events_carry_the_model_context_size() {
             size: Some(128_000),
             cost: None,
         }]
+    );
+}
+
+#[test]
+fn replayed_response_usage_combines_prompt_and_completion_tokens() {
+    let totals = UsageTotals {
+        context_tokens: Some(200),
+        ..UsageTotals::default()
+    };
+    let model = ModelDef {
+        context_len: Some(4_096),
+        ..ModelDef::default()
+    };
+    let response_usages = vec![
+        None,
+        Some(Usage {
+            prompt_tokens: Some(100),
+            completion_tokens: Some(25),
+            ..Usage::default()
+        }),
+        None,
+        Some(Usage {
+            prompt_tokens: Some(160),
+            completion_tokens: Some(40),
+            ..Usage::default()
+        }),
+    ];
+
+    let events = replay_events_with_usage(
+        &[
+            ChatMessage::user("one"),
+            ChatMessage::assistant("two"),
+            ChatMessage::user("three"),
+            ChatMessage::assistant("four"),
+        ],
+        response_usages,
+        totals,
+        &model,
+    );
+
+    let usage: Vec<_> = events
+        .into_iter()
+        .filter(|event| matches!(event, HarnessMsg::TokenUsage { .. }))
+        .collect();
+    assert_eq!(
+        usage,
+        vec![
+            HarnessMsg::TokenUsage {
+                prompt: Some(100),
+                response: Some(25),
+                total: Some(200),
+                size: Some(4_096),
+                cost: None,
+            },
+            HarnessMsg::TokenUsage {
+                prompt: Some(60),
+                response: Some(40),
+                total: Some(200),
+                size: Some(4_096),
+                cost: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn record_usage_emits_one_combined_event_per_response() {
+    let mut metrics = SessionMetrics::new(&SessionFile::default());
+    let model = ModelDef {
+        context_len: Some(4_096),
+        ..ModelDef::default()
+    };
+    let messages = [
+        ChatMessage::user("one"),
+        ChatMessage::assistant("two"),
+        ChatMessage::user("three"),
+        ChatMessage::assistant("four"),
+    ];
+    let mut events = Vec::new();
+    let mut on_event = |event| {
+        events.push(event);
+        None
+    };
+
+    metrics.record_usage(
+        1,
+        Some(Usage {
+            prompt_tokens: Some(100),
+            completion_tokens: Some(25),
+            ..Usage::default()
+        }),
+        &messages[..2],
+        &model,
+        &mut on_event,
+    );
+    metrics.record_usage(
+        3,
+        Some(Usage {
+            prompt_tokens: Some(160),
+            completion_tokens: Some(40),
+            ..Usage::default()
+        }),
+        &messages[..4],
+        &model,
+        &mut on_event,
+    );
+
+    assert_eq!(
+        events,
+        vec![
+            HarnessMsg::TokenUsage {
+                prompt: Some(100),
+                response: Some(25),
+                total: Some(125),
+                size: Some(4_096),
+                cost: None,
+            },
+            HarnessMsg::TokenUsage {
+                prompt: Some(60),
+                response: Some(40),
+                total: Some(200),
+                size: Some(4_096),
+                cost: None,
+            },
+        ]
+    );
+    assert_eq!(metrics.last_prompt_tokens(), Some(160));
+}
+
+#[test]
+fn replayed_response_usage_skips_negative_delta_and_empty_usage() {
+    let response_usages = vec![
+        None,
+        Some(Usage {
+            prompt_tokens: Some(200),
+            completion_tokens: Some(20),
+            ..Usage::default()
+        }),
+        None,
+        Some(Usage {
+            prompt_tokens: Some(150),
+            completion_tokens: Some(30),
+            ..Usage::default()
+        }),
+        None,
+        Some(Usage::default()),
+    ];
+    let events = replay_events_with_usage(
+        &[
+            ChatMessage::user("one"),
+            ChatMessage::assistant("two"),
+            ChatMessage::user("three"),
+            ChatMessage::assistant("four"),
+            ChatMessage::user("five"),
+            ChatMessage::assistant("six"),
+        ],
+        response_usages,
+        UsageTotals {
+            context_tokens: Some(500),
+            ..UsageTotals::default()
+        },
+        &ModelDef::default(),
+    );
+
+    let usage: Vec<_> = events
+        .into_iter()
+        .filter(|event| matches!(event, HarnessMsg::TokenUsage { .. }))
+        .collect();
+    assert_eq!(
+        usage,
+        vec![
+            HarnessMsg::TokenUsage {
+                prompt: Some(200),
+                response: Some(20),
+                total: Some(500),
+                size: None,
+                cost: None,
+            },
+            HarnessMsg::TokenUsage {
+                prompt: None,
+                response: Some(30),
+                total: Some(500),
+                size: None,
+                cost: None,
+            },
+        ]
     );
 }
 
@@ -1019,4 +1166,128 @@ fn harness_prompt_queue_handle_shares_the_same_queue() {
         matches!(queue.pop(), Some(UserRequest::Prompt { prompt, .. }) if prompt == "while busy")
     );
     assert_eq!(queue.len(), 0);
+}
+
+#[test]
+fn apply_compaction_with_empty_history_reestimates_without_panicking() {
+    let mut harness = Harness::new_without_session(&Config::default()).unwrap();
+    harness
+        .apply_compaction(Vec::new(), Some(30), &mut |_| None)
+        .unwrap();
+
+    assert_eq!(harness.usage().context_tokens, Some(30));
+}
+
+#[test]
+fn empty_response_usage_preserves_context_and_persists_response_without_event() {
+    let totals = UsageTotals {
+        context_tokens: Some(42_000),
+        context_turns: Some(3),
+        session_turns: Some(4),
+        ..Default::default()
+    };
+    let session_file = SessionFile {
+        totals: totals.clone(),
+        ..Default::default()
+    };
+    let mut metrics = SessionMetrics::new(&session_file);
+    let messages = vec![ChatMessage::user("hello"), ChatMessage::assistant("hi")];
+    let mut events = Vec::new();
+    metrics.record_usage(
+        1,
+        Some(Usage::default()),
+        &messages,
+        &ModelDef::default(),
+        &mut |e| {
+            events.push(e);
+            None
+        },
+    );
+    assert_eq!(metrics.totals, totals);
+    assert!(events.is_empty());
+    assert_eq!(metrics.usage, vec![None, None]);
+    assert!(
+        matches!(&metrics.pending_blocks[1], gaius::session::SessionBlock::Response { usage: None, totals: t, .. } if t == &totals)
+    );
+}
+
+#[test]
+fn compaction_retains_tail_response_usages_through_checkpoint_and_replay() {
+    use gaius::{
+        harness::compact::tail_start,
+        session::{Session, SessionFileRef},
+    };
+    use std::{env, fs, path::PathBuf};
+    use uuid::Uuid;
+    let messages = vec![
+        ChatMessage::user("old"),
+        ChatMessage::assistant("old answer"),
+        ChatMessage::user("keep"),
+        ChatMessage::assistant("answer"),
+        ChatMessage::user("keep more"),
+        ChatMessage::assistant("answer more"),
+        ChatMessage::user("pending"),
+    ];
+    let u = |prompt, completion| {
+        Some(Usage {
+            prompt_tokens: Some(prompt),
+            completion_tokens: Some(completion),
+            ..Usage::default()
+        })
+    };
+    let session_file = SessionFile {
+        messages: messages.clone(),
+        usages: vec![None, u(100, 10), None, u(200, 20), None, u(260, 30)],
+        ..Default::default()
+    };
+    let mut metrics = SessionMetrics::new(&session_file);
+    let compacted = Compact::compact_history(&messages, 2, "summary".into());
+    metrics.compact(Some(5), Some(100), messages.len(), 2, compacted.len());
+    assert_eq!(metrics.usage.len(), compacted.len());
+    assert_eq!(
+        metrics.usage[0].as_ref().unwrap().completion_tokens,
+        Some(5)
+    );
+    assert_eq!(metrics.usage[2], u(200, 20));
+    assert_eq!(metrics.usage[4], u(260, 30));
+    assert_eq!(metrics.usage[5], None);
+    assert_eq!(metrics.last_prompt_tokens(), Some(260));
+    assert_eq!(metrics.usage[0].as_ref().unwrap().prompt_tokens, Some(100));
+    assert_eq!(tail_start(&compacted, &metrics.usage, 25), Some(4));
+    assert_eq!(tail_start(&compacted, &metrics.usage, 120), Some(1));
+    let path = env::temp_dir().join(format!("gaius-compacted-{}.mpk", Uuid::now_v7()));
+    let session = Session::new(PathBuf::from("/tmp"));
+    session
+        .serialize_session(
+            &path,
+            SessionFileRef {
+                proj_dir: &session.proj,
+                messages: &compacted,
+                totals: &metrics.totals,
+                usages: &metrics.usage,
+                blocks: &[],
+            },
+        )
+        .unwrap();
+    let loaded = Session::deserialize_session(&path, true).unwrap();
+    fs::remove_file(path).unwrap();
+    assert_eq!(loaded.usages, metrics.usage);
+    let events = replay_events_with_usage(
+        &loaded.messages,
+        loaded.usages,
+        loaded.totals,
+        &ModelDef::default(),
+    );
+    let responses: Vec<_> = events
+        .into_iter()
+        .filter_map(|e| match e {
+            HarnessMsg::TokenUsage {
+                prompt,
+                response: Some(n),
+                ..
+            } => Some((prompt, n)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(responses, vec![(None, 5), (Some(100), 20), (Some(60), 30)]);
 }

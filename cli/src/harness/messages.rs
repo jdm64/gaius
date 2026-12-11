@@ -4,7 +4,7 @@
 
 use super::{Harness, HarnessMsg};
 use crate::tool_engine::ToolResult;
-use genai::chat::{ChatMessage, ContentPart, CustomPart, MessageContent, ToolCall, Usage};
+use genai::chat::{ChatMessage, ContentPart, CustomPart, MessageContent, ToolCall};
 use serde_json::json;
 use std::error::Error;
 use uuid::Uuid;
@@ -113,46 +113,5 @@ impl Harness {
                 "Dropped {dropped} queued prompt{plural}"
             )));
         }
-    }
-
-    pub fn record_usage<F>(
-        &mut self,
-        prompt_idx: usize,
-        response_idx: usize,
-        usage_opt: Option<Usage>,
-        on_event: &mut F,
-    ) where
-        F: FnMut(HarnessMsg) -> Option<String>,
-    {
-        let Some(usage) = usage_opt else {
-            return;
-        };
-
-        let model = self.client.model();
-        self.token_usage
-            .record_with_event(prompt_idx, response_idx, &usage, model, on_event);
-    }
-
-    /// Record the usage of a side request — one whose messages are not part of
-    /// the chat history, like the compaction summary call — so its tokens and
-    /// cost are counted in the session usage.
-    pub fn record_side_usage<F>(&mut self, usage: &Usage, on_event: &mut F)
-    where
-        F: FnMut(HarnessMsg) -> Option<String>,
-    {
-        let model = self.client.model();
-        self.token_usage
-            .record_side_usage(usage, model.pricing.as_ref());
-        on_event(HarnessMsg::TokenUsage {
-            prompt: usage.prompt_tokens,
-            response: usage.completion_tokens,
-            // A side request (such as compaction) does not change the active
-            // conversation context. `apply_compaction` emits the new total
-            // after it replaces the history.
-            total: None,
-            size: model.context_len,
-            cost: self.token_usage.usage().total_cost(),
-        });
-        self.update_session_info();
     }
 }

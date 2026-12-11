@@ -5,6 +5,7 @@
 pub mod compact;
 pub mod history_replay;
 pub mod messages;
+pub mod metrics;
 pub mod prompt_queue;
 pub mod tools;
 pub mod turn;
@@ -15,15 +16,15 @@ use crate::{
     client::LLMClient,
     config::Config,
     diff_view::DiffView,
-    harness::prompt_queue::PromptQueue,
+    harness::{metrics::SessionMetrics, prompt_queue::PromptQueue},
     models::ModelDef,
     plan_hook::PlanHook,
-    session::{Session, SessionFileRef},
+    session::Session,
     skills::{Skill, SkillRepo},
-    token_usage::{SessionInfo, TokenUsageLedger},
+    token_usage::{SessionInfo, UsageTotals},
     tool_engine::{ToolEngine, ToolStatus},
 };
-use genai::chat::{ChatRequest, ChatResponse};
+use genai::chat::{ChatRequest, ChatResponse, Usage};
 use std::{
     error::Error,
     path::PathBuf,
@@ -163,7 +164,7 @@ pub struct Harness {
     client: LLMClient,
     tool_engine: ToolEngine,
     session: Session,
-    token_usage: TokenUsageLedger,
+    metrics: SessionMetrics,
     live_info: Arc<Mutex<SessionInfo>>,
     streaming: bool,
     cancel: CancelHandle,
@@ -197,7 +198,7 @@ impl Harness {
             None => Session::new_temp(),
         };
         let session_file = session.load()?;
-
+        let metrics = SessionMetrics::new(&session_file);
         let skill_repo = SkillRepo::load(&session_file.proj_dir, config).unwrap_or_else(|e| {
             eprintln!("Warning: Failed to load skills: {}", e);
             SkillRepo::default()
@@ -212,7 +213,7 @@ impl Harness {
 
         let live_info = Arc::new(Mutex::new(SessionInfo {
             id: session.id.clone(),
-            usage: session_file.token_usage.usage(),
+            usage: session_file.totals.clone(),
         }));
 
         let msg_id_counter = Arc::new(AtomicU32::new(0));
@@ -221,7 +222,7 @@ impl Harness {
             client: LLMClient::new()?,
             tool_engine,
             session,
-            token_usage: session_file.token_usage,
+            metrics,
             streaming: true,
             cancel: CancelHandle::new(),
             plan_hook: PlanHook::default(),
@@ -343,10 +344,10 @@ impl Harness {
     pub fn reload_session(&mut self) -> Result<(), Box<dyn Error>> {
         self.msg_id_counter.store(0, Ordering::Relaxed);
         let session_file = self.session.load()?;
+        self.metrics.reload(&session_file);
         self.tool_engine
             .set_proj(session_file.proj_dir, &self.config);
         self.history = ChatRequest::new(session_file.messages);
-        self.token_usage = session_file.token_usage;
         self.plan_hook.clear_pending();
         self.update_session_info();
         self.build_sys_prompt();
@@ -355,7 +356,7 @@ impl Harness {
 
     pub fn clear_context(&mut self) {
         self.history.messages.clear();
-        self.token_usage.clear_context();
+        self.metrics.clear();
         self.update_session_info();
     }
 
@@ -366,7 +367,7 @@ impl Harness {
     pub fn update_session_info(&self) {
         *self.live_info.lock().unwrap() = SessionInfo {
             id: self.session.id.clone(),
-            usage: self.token_usage.usage(),
+            usage: self.metrics.totals.clone(),
         };
     }
 
@@ -374,8 +375,17 @@ impl Harness {
         &self.history
     }
 
-    pub fn token_usage(&self) -> &TokenUsageLedger {
-        &self.token_usage
+    pub fn usage(&self) -> &UsageTotals {
+        &self.metrics.totals
+    }
+
+    pub fn record_side_usage<F>(&mut self, usage: &Usage, on_event: &mut F)
+    where
+        F: FnMut(HarnessMsg) -> Option<String>,
+    {
+        let model = self.client.model().clone();
+        self.metrics.record_side_usage(usage, &model, on_event);
+        self.update_session_info();
     }
 
     pub fn list_skills(&self) -> Vec<Skill> {
@@ -398,7 +408,7 @@ impl Harness {
             agent_name: self.client.agent().name.to_string(),
             streaming: self.streaming(),
             mode: self.mode,
-            total_cost: self.token_usage.usage().total_cost(),
+            total_cost: self.metrics.totals.total_cost(),
             turn_started: self.turn_start,
             queued_prompts: self.prompt_queue.len(),
         }
@@ -426,12 +436,7 @@ impl Harness {
     }
 
     pub fn save_history(&mut self) -> Result<(), Box<dyn Error>> {
-        let session_file = SessionFileRef {
-            proj_dir: &self.session.proj,
-            messages: &self.history.messages,
-            token_usage: &self.token_usage,
-        };
-        self.session.save(session_file)?;
+        self.metrics.save(&self.session, &self.history.messages)?;
         self.update_session_info();
         Ok(())
     }
