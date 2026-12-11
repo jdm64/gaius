@@ -526,8 +526,11 @@ impl HarnessActorServer {
                     );
                 }
                 HarnessCommand::SetMode(mode) => {
-                    self.harness.set_mode(mode);
-                    Self::tx(&self.reply_tx, CommandReply::ModeSet(Ok(mode)));
+                    let mut on_event = |_event| {
+                        Self::tx(&self.reply_tx, CommandReply::ModeSet(Ok(mode)));
+                        None
+                    };
+                    self.harness.set_mode(mode, &mut on_event);
                 }
                 HarnessCommand::ReplayHistory => {
                     let mut events = Vec::new();

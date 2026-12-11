@@ -3,7 +3,12 @@
  */
 
 use crate::{
-    acp::{engine::ACPEngine, event::ACPEventHandler, protocol_v2::ProtocolV2, setup::EngineSetup},
+    acp::{
+        engine::{ACPEngine, SharedEngine},
+        event::ACPEventHandler,
+        protocol_v2::ProtocolV2,
+        setup::EngineSetup,
+    },
     config::Config,
 };
 use agent_client_protocol::{
@@ -12,6 +17,7 @@ use agent_client_protocol::{
 };
 use core::fmt::Debug;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 pub struct ACPSetupV2 {
     config: Arc<Config>,
@@ -30,11 +36,12 @@ impl ConnectTo<Client> for ACPSetupV2 {
         let actor_tx = engine.actor.clone_tx();
         let session_id = engine.sess_state.clone_active();
         let prompts = engine.prompts.clone();
+        let engine: SharedEngine = Arc::new(Mutex::new(engine));
 
         Agent
             .v2()
             .name("gaius")
-            .with_handler(ACPDispatchV2::new(engine))
+            .with_handler(ACPDispatchV2::new(engine.clone()))
             .connect_with(client, async move |cx| {
                 let handler = ACPEventHandler::new(
                     events,
@@ -42,6 +49,7 @@ impl ConnectTo<Client> for ACPSetupV2 {
                     session_id,
                     prompts,
                     Box::new(ProtocolV2),
+                    engine,
                 );
                 handler.run(cx.into()).await;
                 Ok(())
@@ -51,11 +59,11 @@ impl ConnectTo<Client> for ACPSetupV2 {
 }
 
 pub struct ACPDispatchV2 {
-    engine: ACPEngine,
+    engine: SharedEngine,
 }
 
 impl ACPDispatchV2 {
-    pub fn new(engine: ACPEngine) -> Self {
+    pub fn new(engine: SharedEngine) -> Self {
         Self { engine }
     }
 }
@@ -69,6 +77,8 @@ impl HandleDispatchFrom<Client> for ACPDispatchV2 {
         let message = match message.into_request::<ClientRequest>()? {
             Ok((req, responder)) => {
                 self.engine
+                    .lock()
+                    .await
                     .handle_request(req.into(), responder, cx)
                     .await?;
                 return Ok(Handled::Yes);
@@ -78,7 +88,11 @@ impl HandleDispatchFrom<Client> for ACPDispatchV2 {
 
         let message = match message.into_notification::<ClientNotification>()? {
             Ok(notif) => {
-                self.engine.handle_notification(notif.into(), cx).await;
+                self.engine
+                    .lock()
+                    .await
+                    .handle_notification(notif.into(), cx)
+                    .await;
                 return Ok(Handled::Yes);
             }
             Err(message) => message,

@@ -143,6 +143,7 @@ pub enum HarnessMsg {
     TurnStarted(u64),
     TurnDuration(u64),
     QueueChanged(usize),
+    ModeChanged(Mode),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -168,7 +169,7 @@ pub struct Harness {
     live_info: Arc<Mutex<SessionInfo>>,
     streaming: bool,
     cancel: CancelHandle,
-    pub(crate) plan_hook: PlanHook,
+    plan_hook: PlanHook,
     mode: Mode,
     turn_start: Option<u64>,
     prompt_queue: PromptQueue,
@@ -263,9 +264,23 @@ impl Harness {
         self.mode
     }
 
-    pub fn set_mode(&mut self, mode: Mode) {
-        self.mode = mode;
-        self.build_sys_prompt();
+    pub fn plan_hook(&self) -> &PlanHook {
+        &self.plan_hook
+    }
+
+    pub fn plan_hook_mut(&mut self) -> &mut PlanHook {
+        &mut self.plan_hook
+    }
+
+    pub fn set_mode<F>(&mut self, mode: Mode, on_event: &mut F)
+    where
+        F: FnMut(HarnessMsg) -> Option<String>,
+    {
+        if self.mode != mode {
+            self.mode = mode;
+            self.build_sys_prompt();
+        }
+        on_event(HarnessMsg::ModeChanged(mode));
     }
 
     fn build_sys_prompt(&mut self) {

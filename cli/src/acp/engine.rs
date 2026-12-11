@@ -20,7 +20,9 @@ use crate::{
 use agent_client_protocol::{Client, ConnectionTo, Error, Responder};
 use serde_json::json;
 use std::{path::Path, sync::Arc};
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::{Mutex, mpsc::UnboundedReceiver};
+
+pub type SharedEngine = Arc<Mutex<ACPEngine>>;
 
 pub struct ACPEngine {
     pub actor: HarnessActorClient,

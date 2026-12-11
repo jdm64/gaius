@@ -113,6 +113,7 @@ impl ProtocolV1 {
                 }
             }
             HarnessMsg::QueueChanged(_)
+            | HarnessMsg::ModeChanged(_)
             | HarnessMsg::TurnStarted(_)
             | HarnessMsg::TurnDuration(_)
             | HarnessMsg::DiffView(_)

@@ -6,7 +6,7 @@ use crate::harness::{Harness, HarnessMsg, Mode};
 use uuid::Uuid;
 
 const CLEAR_OPTION: &str = "Clear Context";
-const KEEP_OPTION: &str = "Keep Context";
+pub const KEEP_OPTION: &str = "Keep Context";
 const REFINE_OPTION: &str = "Refine Plan";
 const STOP_OPTION: &str = "Stop";
 const HOOK_OPTIONS: [&str; 4] = [KEEP_OPTION, CLEAR_OPTION, REFINE_OPTION, STOP_OPTION];
@@ -91,7 +91,7 @@ impl PlanHook {
     where
         F: FnMut(HarnessMsg) -> Option<String>,
     {
-        if !harness.plan_hook.has_pending() {
+        if !harness.plan_hook().has_pending() {
             return false;
         }
 
@@ -104,7 +104,7 @@ impl PlanHook {
         };
 
         // Only consume the pending plan after receiving a valid user decision.
-        let Some(pending) = harness.plan_hook.pending.take() else {
+        let Some(pending) = harness.plan_hook_mut().pending.take() else {
             return false;
         };
         let plan_text = pending.text;
@@ -127,7 +127,7 @@ impl PlanHook {
 
                 // plan mode is still active, but pending is cleared
                 // so re-record with the existing plan_id
-                harness.plan_hook.record(plan_text, Some(plan_id));
+                harness.plan_hook_mut().record(plan_text, Some(plan_id));
                 return !has_details; // no details, stop and let user explain
             }
             PlanAction::Stop => {
@@ -135,7 +135,7 @@ impl PlanHook {
             }
         }
 
-        harness.set_mode(Mode::Default);
+        harness.set_mode(Mode::Default, &mut on_event);
 
         false
     }

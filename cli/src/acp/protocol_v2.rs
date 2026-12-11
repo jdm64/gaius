@@ -124,9 +124,10 @@ impl ProtocolV2 {
                     return None;
                 }
             }
-            HarnessMsg::DiffView(_) | HarnessMsg::AskUser { .. } | HarnessMsg::SystemMessage(_) => {
-                return None;
-            }
+            HarnessMsg::DiffView(_)
+            | HarnessMsg::ModeChanged(_)
+            | HarnessMsg::AskUser { .. }
+            | HarnessMsg::SystemMessage(_) => return None,
             HarnessMsg::CompactStart { msg_id, .. } => SessionUpdate::CompactionUpdate(
                 CompactionUpdate::new(msg_id.to_string()).status(CompactionStatus::InProgress),
             ),

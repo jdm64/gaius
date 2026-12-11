@@ -190,7 +190,7 @@ impl CliPrompt {
                     Self::get_input("answer> ").ok()
                 }
                 HarnessMsg::TurnStarted(_) => None,
-                HarnessMsg::QueueChanged(_) => None,
+                HarnessMsg::QueueChanged(_) | HarnessMsg::ModeChanged(_) => None,
                 HarnessMsg::TurnDuration(duration_ms) => {
                     let time = RenderUtil::format_duration(duration_ms);
                     println!("timing> {}", time);

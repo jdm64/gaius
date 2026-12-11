@@ -1,6 +1,7 @@
 use gaius::{
     config::Config,
     diff_view::DiffView,
+    harness::{HarnessMsg, Mode},
     tool_engine::ToolStatus,
     tui::{TuiApp, TuiMessage},
 };
@@ -97,4 +98,14 @@ fn build_tui_app_messages_with_all_variants() {
         }
         _ => panic!("expected DiffView"),
     }
+}
+
+#[test]
+fn mode_changed_event_updates_the_snapshot() {
+    let mut app = TuiApp::default();
+    app.snapshot.mode = Mode::Plan;
+
+    app.apply_harness_msg(HarnessMsg::ModeChanged(Mode::Default));
+
+    assert_eq!(app.snapshot.mode, Mode::Default);
 }

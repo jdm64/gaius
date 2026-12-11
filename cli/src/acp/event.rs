@@ -4,6 +4,7 @@
 
 use crate::{
     acp::{
+        engine::SharedEngine,
         protocol::ACPProtocol,
         state::{PendingPrompts, SessState, SharedSessionId},
     },
@@ -19,6 +20,7 @@ pub struct ACPEventHandler {
     session_id: SharedSessionId,
     prompts: PendingPrompts,
     protocol: Box<dyn ACPProtocol>,
+    engine: SharedEngine,
 }
 
 impl ACPEventHandler {
@@ -28,6 +30,7 @@ impl ACPEventHandler {
         session_id: SharedSessionId,
         prompts: PendingPrompts,
         protocol: Box<dyn ACPProtocol>,
+        engine: SharedEngine,
     ) -> Self {
         Self {
             events,
@@ -35,6 +38,7 @@ impl ACPEventHandler {
             session_id,
             prompts,
             protocol,
+            engine,
         }
     }
 
@@ -57,6 +61,17 @@ impl ACPEventHandler {
             return;
         };
         match event {
+            HarnessEvent::Message(HarnessMsg::ModeChanged(mode)) => {
+                let Some(session_id) = SessState::id(&self.session_id) else {
+                    return;
+                };
+                let mut engine = self.engine.lock().await;
+                if engine.curr_mode == mode {
+                    return;
+                }
+                engine.curr_mode = mode;
+                let _ = self.protocol.send_config_update(&engine, &session_id, cx);
+            }
             HarnessEvent::Message(msg) => {
                 let Some(session_id) = SessState::id(&self.session_id) else {
                     return;

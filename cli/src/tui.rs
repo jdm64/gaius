@@ -174,7 +174,8 @@ impl TuiApp {
                     };
 
                     render_reason = match &actor_event {
-                        HarnessEvent::Message(HarnessMsg::QueueChanged(_)) => {
+                        HarnessEvent::Message(HarnessMsg::QueueChanged(_))
+                        | HarnessEvent::Message(HarnessMsg::ModeChanged(_)) => {
                             RenderReason::UserUI
                         }
                         HarnessEvent::Message(_) => RenderReason::HarnessMsg,
@@ -440,6 +441,9 @@ impl TuiApp {
             }
             HarnessMsg::QueueChanged(count) => {
                 self.snapshot.queued_prompts = count;
+            }
+            HarnessMsg::ModeChanged(mode) => {
+                self.snapshot.mode = mode;
             }
         }
     }
