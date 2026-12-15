@@ -14,10 +14,12 @@ use genai::chat::{ChatMessage, ContentPart, CustomPart, ToolCall, ToolResponse};
 use serde_json::json;
 
 impl Harness {
-    pub(super) async fn call_tools<F>(&mut self, tool_calls: &[ToolCall], on_event: &mut F)
+    pub async fn call_tools<F>(&mut self, tool_calls: &[ToolCall], on_event: &mut F)
     where
         F: FnMut(HarnessMsg) -> Option<String>,
     {
+        let mut completed_plan = None;
+
         for tc in tool_calls {
             if self.is_cancel() {
                 return;
@@ -43,7 +45,8 @@ impl Harness {
                 ToolResult::Text(text) => {
                     if tc.fn_name == ToolName::Plan.as_str() {
                         let plan_text = RenderUtil::plan_to_md(&tc.fn_arguments);
-                        self.plan_hook.record(plan_text, None);
+                        let plan_id = self.plan_hook.record(plan_text.clone(), None);
+                        completed_plan = Some((plan_id, plan_text));
                     }
                     self.send_tool_result_event(tc, text, status, on_event);
                 }
@@ -54,6 +57,10 @@ impl Harness {
                     self.send_tool_result_event(tc, err, status, on_event);
                 }
             }
+        }
+
+        if let Some((plan_id, plan_text)) = completed_plan {
+            self.send_plan_message(plan_id, plan_text, on_event);
         }
     }
 

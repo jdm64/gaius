@@ -8,7 +8,9 @@ use crate::{
     models::ModelDef,
     tool_engine::ToolStatus,
 };
-use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart};
+use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart, MessageContent};
+use serde_json::{Value, json};
+use uuid::Uuid;
 
 impl Harness {
     /// Replay the entire chat history as `HarnessEvent` callbacks, pairing
@@ -30,12 +32,34 @@ impl Harness {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum MessageExtType {
+    Default,
+    Plan(String),
+    Compact,
+}
+
 pub trait MessageExt {
+    fn create_custom(data: Value, text: &str) -> ChatMessage {
+        let marker = ContentPart::Custom(CustomPart {
+            model_iden: None,
+            data,
+        });
+        let content = MessageContent::from_parts(vec![marker, ContentPart::Text(text.to_string())]);
+        ChatMessage::user(content)
+    }
+
+    fn create_plan(plan_id: &str, text: &str) -> ChatMessage {
+        Self::create_custom(json!({"kind": "plan", "plan_id": plan_id}), text)
+    }
+
+    fn create_compact_summary(text: &str) -> ChatMessage {
+        Self::create_custom(json!({"kind": "compact_summary"}), text)
+    }
+
+    fn msg_type(&self) -> MessageExtType;
+
     fn tool_status(&self) -> ToolStatus;
-
-    fn has_plan_marker(&self) -> bool;
-
-    fn has_compact_summary_marker(&self) -> bool;
 
     fn emit_diff_markers<F>(&self, on_event: &mut F)
     where
@@ -65,19 +89,29 @@ impl MessageExt for ChatMessage {
             .unwrap_or(ToolStatus::Valid)
     }
 
-    fn has_plan_marker(&self) -> bool {
-        matches!(
-            self.content.parts().first(),
-            Some(ContentPart::Custom(CustomPart { data, .. })) if data == &serde_json::json!("plan")
-        )
-    }
+    fn msg_type(&self) -> MessageExtType {
+        let custom_parts = self.content.custom_parts();
+        let Some(custom) = custom_parts.first() else {
+            return MessageExtType::Default;
+        };
 
-    fn has_compact_summary_marker(&self) -> bool {
-        matches!(
-            self.content.parts().first(),
-            Some(ContentPart::Custom(CustomPart { data, .. }))
-                if data == &serde_json::json!("compact_summary")
-        )
+        let data = &custom.data;
+        // Older sessions stored the kind as a bare string
+        let kind = data
+            .get("kind")
+            .and_then(Value::as_str)
+            .or_else(|| data.as_str());
+
+        match kind {
+            Some("plan") => MessageExtType::Plan(
+                data.get("plan_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+            Some("compact_summary") => MessageExtType::Compact,
+            _ => MessageExtType::Default,
+        }
     }
 
     fn emit_diff_markers<F>(&self, on_event: &mut F)
@@ -120,27 +154,35 @@ pub fn replay_messages<F>(
                 pending_tool_calls.clear();
                 let text = message.content.texts().join("");
                 if !text.is_empty() {
-                    if message.has_plan_marker() {
-                        let msg_id = next_msg_id();
-                        on_event(HarnessMsg::PlanMessage {
-                            plan_id: format!("history-{msg_id}"),
-                            content: text,
-                        });
-                    } else if message.has_compact_summary_marker() {
-                        let msg_id = next_msg_id();
-                        on_event(HarnessMsg::CompactStart {
-                            msg_id,
-                            start_time: 0,
-                        });
-                        on_event(HarnessMsg::CompactSummary {
-                            msg_id,
-                            content: text,
-                        });
-                    } else {
-                        on_event(HarnessMsg::UserPrompt {
-                            msg_id: next_msg_id(),
-                            content: text,
-                        });
+                    match message.msg_type() {
+                        MessageExtType::Plan(plan_id) => {
+                            let plan_id = if plan_id.is_empty() {
+                                Uuid::now_v7().to_string()
+                            } else {
+                                plan_id
+                            };
+                            on_event(HarnessMsg::PlanMessage {
+                                plan_id,
+                                content: text,
+                            });
+                        }
+                        MessageExtType::Compact => {
+                            let msg_id = next_msg_id();
+                            on_event(HarnessMsg::CompactStart {
+                                msg_id,
+                                start_time: 0,
+                            });
+                            on_event(HarnessMsg::CompactSummary {
+                                msg_id,
+                                content: text,
+                            });
+                        }
+                        MessageExtType::Default => {
+                            on_event(HarnessMsg::UserPrompt {
+                                msg_id: next_msg_id(),
+                                content: text,
+                            });
+                        }
                     }
                 }
                 metrics.emit_synthetic_usage(index, model, &mut on_event);

@@ -2,12 +2,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use super::{Harness, HarnessMsg, history_replay::MessageExt};
-use crate::util::time_now;
-use genai::chat::{
-    ChatMessage, ChatRequest, ChatRole, ContentPart, CustomPart, MessageContent, Usage,
+use super::{
+    Harness, HarnessMsg,
+    history_replay::{MessageExt, MessageExtType},
 };
-use serde_json::json;
+use crate::util::time_now;
+use genai::chat::{ChatMessage, ChatRequest, ChatRole, Usage};
 use std::error::Error;
 
 const COMPACT_THRESHOLD: f64 = 0.70;
@@ -256,14 +256,9 @@ impl Compact {
         let mut compacted = Vec::with_capacity(messages.len() - split + 1);
         // Marker so replay shows the summary as compaction output instead of
         // a user prompt.
-        let marker = ContentPart::Custom(CustomPart {
-            model_iden: None,
-            data: json!("compact_summary"),
-        });
-        compacted.push(ChatMessage::user(MessageContent::from_parts(vec![
-            marker,
-            ContentPart::Text(Self::summary_message_text(&summary)),
-        ])));
+        compacted.push(ChatMessage::create_compact_summary(
+            &Self::summary_message_text(&summary),
+        ));
         compacted.extend(messages[split..].iter().cloned());
 
         compacted
@@ -313,7 +308,9 @@ pub fn tail_start(
                     if delta >= 0 {
                         // A prompt on the synthetic summary is only the
                         // pre-compaction baseline, not part of this span.
-                        let start = if prev_index == 0 && messages[0].has_compact_summary_marker() {
+                        let start = if prev_index == 0
+                            && matches!(messages[0].msg_type(), MessageExtType::Compact)
+                        {
                             1
                         } else {
                             prev_index

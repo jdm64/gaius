@@ -3,8 +3,8 @@
  */
 
 use super::{Harness, HarnessMsg};
-use crate::tool_engine::ToolResult;
-use genai::chat::{ChatMessage, ContentPart, CustomPart, MessageContent, ToolCall};
+use crate::{harness::history_replay::MessageExt, tool_engine::ToolResult};
+use genai::chat::{ChatMessage, MessageContent, ToolCall};
 use serde_json::json;
 use std::error::Error;
 use uuid::Uuid;
@@ -38,17 +38,17 @@ impl Harness {
         });
     }
 
+    pub fn store_plan_message(&mut self, plan_id: String, message: String) {
+        self.history
+            .messages
+            .push(ChatMessage::create_plan(&plan_id, &message));
+    }
+
     pub fn send_plan_message<F>(&mut self, plan_id: String, message: String, on_event: &mut F)
     where
         F: FnMut(HarnessMsg) -> Option<String>,
     {
-        let marker = ContentPart::Custom(CustomPart {
-            model_iden: None,
-            data: json!("plan"),
-        });
-        let content = MessageContent::from_parts(vec![marker, ContentPart::Text(message.clone())]);
-
-        self.history.messages.push(ChatMessage::user(content));
+        self.store_plan_message(plan_id.clone(), message.clone());
         on_event(HarnessMsg::PlanMessage {
             plan_id,
             content: message,

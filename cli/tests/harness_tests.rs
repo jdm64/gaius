@@ -5,11 +5,12 @@ use gaius::{
     harness::{
         Harness, HarnessMsg, UserRequest,
         compact::{Compact, estimate_tokens},
-        history_replay,
+        history_replay::{self, MessageExt, MessageExtType},
         metrics::SessionMetrics,
         prompt_queue::PromptQueue,
     },
     models::{ModelDef, TokenPrice},
+    plan_hook::{KEEP_OPTION, PlanHook},
     rate_limit::{is_rate_limit_error, is_webc_rate_limit},
     session::SessionFile,
     token_usage::UsageTotals,
@@ -121,6 +122,143 @@ fn replay_assistant_text_unchanged() {
             content: "visible".to_string()
         }]
     );
+}
+
+#[test]
+fn plan_message_stores_its_id_in_the_custom_marker() {
+    let message = ChatMessage::create_plan("plan-123", "the plan");
+
+    assert_eq!(
+        message.content.custom_parts()[0].data,
+        json!({"kind": "plan", "plan_id": "plan-123"})
+    );
+    assert_eq!(
+        message.msg_type(),
+        MessageExtType::Plan("plan-123".to_string())
+    );
+
+    let events = replay_events(vec![message, ChatMessage::user("next")]);
+    assert_eq!(
+        events,
+        vec![
+            HarnessMsg::PlanMessage {
+                plan_id: "plan-123".to_string(),
+                content: "the plan".to_string(),
+            },
+            HarnessMsg::UserPrompt {
+                msg_id: 0,
+                content: "next".to_string(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn compact_summary_message_uses_a_kind_marker() {
+    let message = ChatMessage::create_compact_summary("summary");
+
+    assert_eq!(message.msg_type(), MessageExtType::Compact);
+
+    let events = replay_events(vec![message]);
+    assert_eq!(
+        events,
+        vec![
+            HarnessMsg::CompactStart {
+                msg_id: 0,
+                start_time: 0,
+            },
+            HarnessMsg::CompactSummary {
+                msg_id: 0,
+                content: "summary".to_string(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn legacy_string_markers_are_still_recognized() {
+    let legacy = |kind: serde_json::Value, text: &str| {
+        ChatMessage::user(MessageContent::from_parts(vec![
+            ContentPart::Custom(CustomPart {
+                model_iden: None,
+                data: kind,
+            }),
+            ContentPart::Text(text.to_string()),
+        ]))
+    };
+
+    let plan = legacy(json!("plan"), "the plan");
+    assert_eq!(plan.msg_type(), MessageExtType::Plan(String::new()));
+    let events = replay_events(vec![plan]);
+    let [HarnessMsg::PlanMessage { plan_id, content }] = events.as_slice() else {
+        panic!("expected one replayed plan message, got {events:?}");
+    };
+    assert!(!plan_id.is_empty());
+    assert_eq!(content, "the plan");
+
+    let compact = legacy(json!("compact_summary"), "summary");
+    assert_eq!(compact.msg_type(), MessageExtType::Compact);
+}
+
+#[test]
+fn unrelated_custom_parts_are_default_messages() {
+    let message = ChatMessage::user(MessageContent::from_parts(vec![
+        ContentPart::Custom(CustomPart {
+            model_iden: None,
+            data: json!({"tool_error": true}),
+        }),
+        ContentPart::Text("text".to_string()),
+    ]));
+
+    assert_eq!(message.msg_type(), MessageExtType::Default);
+}
+
+#[tokio::test]
+async fn plan_message_is_presented_before_the_hook_question() {
+    let mut harness = Harness::new_without_session(&Config::default()).unwrap();
+    let tc = ToolCall {
+        call_id: "plan-call".to_string(),
+        fn_name: ToolName::Plan.as_str().to_string(),
+        fn_arguments: json!({ "plan": "# Plan" }),
+        thought_signatures: None,
+    };
+    let mut events = Vec::new();
+
+    harness
+        .call_tools(&[tc], &mut |event| {
+            events.push(event);
+            None
+        })
+        .await;
+
+    let plan_count = events
+        .iter()
+        .filter(|event| matches!(event, HarnessMsg::PlanMessage { .. }))
+        .count();
+    assert_eq!(plan_count, 1);
+    let plan_pos = events
+        .iter()
+        .position(|event| matches!(event, HarnessMsg::PlanMessage { .. }))
+        .unwrap();
+
+    PlanHook::run(&mut harness, |event| {
+        events.push(event);
+        Some(KEEP_OPTION.to_string())
+    });
+
+    let ask_pos = events
+        .iter()
+        .position(|event| matches!(event, HarnessMsg::AskUser { .. }))
+        .unwrap();
+    assert!(plan_pos < ask_pos);
+
+    let stored_plans = harness
+        .history()
+        .messages
+        .iter()
+        .filter(|message| matches!(message.msg_type(), MessageExtType::Plan(_)))
+        .count();
+    assert_eq!(stored_plans, 1);
 }
 
 #[test]

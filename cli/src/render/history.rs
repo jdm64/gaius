@@ -194,7 +194,7 @@ impl Render {
                 start_time,
             } => {
                 let mut lines = vec![];
-                self.render_tool_call(name, arguments, Some(text_width), &mut lines);
+                self.render_tool_call(name, arguments, &mut lines);
                 if *start_time != 0 {
                     let style = self.theme.toolcall_style();
                     lines.push(RenderUtil::duration_line(*start_time, style));
@@ -338,13 +338,7 @@ impl Render {
         lines
     }
 
-    fn render_tool_call(
-        &self,
-        name: &str,
-        arguments: &str,
-        width: Option<u16>,
-        lines: &mut Vec<Line>,
-    ) {
+    fn render_tool_call(&self, name: &str, arguments: &str, lines: &mut Vec<Line>) {
         let style = self.theme.toolcall_style();
         let json_args = from_str::<Value>(arguments).unwrap_or_default();
         let tool_name = ToolName::from_name(name);
@@ -355,15 +349,6 @@ impl Render {
             Span::raw(" "),
             Span::styled(display, style.add_modifier(Modifier::ITALIC)),
         ]));
-
-        if tool_name == Some(ToolName::Plan) {
-            let plan = RenderUtil::plan_to_md(&json_args);
-            if !plan.is_empty() {
-                lines.push(Line::raw(" "));
-                lines.extend(Self::render_markdown(&plan, width, None));
-                lines.push(Line::raw(" "));
-            }
-        }
     }
 
     fn render_tool_results(

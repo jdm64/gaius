@@ -37,13 +37,17 @@ pub struct PlanHook {
 }
 
 impl PlanHook {
-    pub fn record(&mut self, text: String, plan_id: Option<String>) {
+    pub fn record(&mut self, text: String, plan_id: Option<String>) -> String {
         let id = plan_id.unwrap_or(
             self.pending
                 .as_ref()
                 .map_or(Uuid::now_v7().to_string(), |p| p.id.clone()),
         );
-        self.pending = Some(PendingPlan { id, text });
+        self.pending = Some(PendingPlan {
+            id: id.clone(),
+            text,
+        });
+        id
     }
 
     pub fn clear_pending(&mut self) {
@@ -113,7 +117,7 @@ impl PlanHook {
             PlanAction::Clear(details) => {
                 harness.clear_context();
                 harness.send_user_message(Self::user_prompt(details), &mut on_event);
-                harness.send_plan_message(plan_id, plan_text, &mut on_event);
+                harness.store_plan_message(plan_id, plan_text);
             }
             PlanAction::Keep(details) => {
                 harness.send_user_message(Self::user_prompt(details), &mut on_event);
