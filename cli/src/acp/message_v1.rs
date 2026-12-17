@@ -193,12 +193,15 @@ impl InitializeV1 {
         let auth = AgentAuthCapabilities::new();
         let setup_auth =
             AuthMethodTerminal::new("setup", "Setup config file").args(vec!["setup".into()]);
+        let mut auth_list = vec![AuthMethod::Terminal(setup_auth)];
+        auth_list.push(AuthMethod::Terminal(
+            AuthMethodTerminal::new("oauth", "Run OAuth login").args(vec!["login".into()]),
+        ));
         let cap = AgentCapabilities::new()
             .load_session(true)
             .session_capabilities(sess)
             .auth(auth);
-        msg.agent_capabilities(cap)
-            .auth_methods(vec![AuthMethod::Terminal(setup_auth)])
+        msg.agent_capabilities(cap).auth_methods(auth_list)
     }
 }
 

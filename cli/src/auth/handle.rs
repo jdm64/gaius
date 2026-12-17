@@ -3,15 +3,21 @@
  */
 
 use crate::{
-    auth::client::OAuthClient,
-    auth::file::{OAuthFile, OAuthFileRequester},
-    auth::spec::{OAuthKind, OAuthSpec},
+    auth::{
+        client::{LOGIN_TIMEOUT, OAuthClient},
+        file::{OAuthFile, OAuthFileRequester},
+        spec::{OAuthKind, OAuthSpec},
+    },
+    config::Config,
 };
 use std::{
     error::Error,
     sync::{Arc, OnceLock},
 };
-use tokio::sync::{Mutex, watch};
+use tokio::{
+    io::BufReader,
+    sync::{Mutex, watch},
+};
 
 const INVALID_GRANT: &str = "invalid_grant";
 
@@ -100,11 +106,12 @@ impl OAuthHandle {
     }
 
     /// Run the OAuth authorization code + PKCE flow and store the token.
-    pub async fn login(&self) -> Result<(), Box<dyn Error>> {
-        let login = self.begin_login().await?;
+    pub async fn login(kind: OAuthKind) -> Result<(), Box<dyn Error>> {
+        let handle = OAuthHandle::get(kind)?;
+        let login = handle.begin_login().await?;
 
         println!();
-        println!("{}", self.spec.sign_in_msg);
+        println!("{}", login.spec.sign_in_msg);
         println!("If a browser doesn't automatically open,");
         println!("Open this URL to continue:");
         println!();
@@ -113,12 +120,27 @@ impl OAuthHandle {
 
         let _browser = webbrowser::open(&login.short_url);
 
-        let code = if self.spec.paste_code {
-            login.oauth.await_code().await?
+        let code = if login.spec.paste_code {
+            println!("If the page shows a code to copy back instead of redirecting,");
+            println!("paste it here and press Enter:");
+            println!();
+
+            let mut paste = BufReader::new(tokio::io::stdin());
+            tokio::time::timeout(LOGIN_TIMEOUT, login.oauth.await_code(&mut paste))
+                .await
+                .map_err(|_| OAuthClient::login_timed_out())??
         } else {
             login.oauth.await_callback().await?
         };
-        self.finish_login(&login, &code).await
+
+        handle.finish_login(&login, &code).await?;
+
+        let mut config = Config::new();
+        config.load(false).await?;
+        config.ensure_oauth_provider(kind)?;
+
+        println!("Logged in to {}.", login.spec.display);
+        Ok(())
     }
 
     pub async fn begin_login(&self) -> Result<Login, Box<dyn Error>> {
@@ -168,10 +190,7 @@ impl OAuthHandle {
             .await?;
 
         self.set_token(Some(token));
-        self.save_token().await?;
-        println!("Logged in to {}.", self.spec.display);
-
-        Ok(())
+        self.save_token().await
     }
 
     pub async fn refresh_now(&self) -> Result<(), Box<dyn Error>> {

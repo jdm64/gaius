@@ -1,18 +1,28 @@
-use base64::Engine;
-use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
-use gaius::auth::client::*;
-use gaius::auth::file::{OAuthFile, OAuthFileRequester};
-use gaius::auth::handle::*;
-use gaius::auth::spec::{CODEX, GROK, Nonce, OAuthKind, OAuthSpec, OPENAI_CLAIMS, Redirect};
-use gaius::dirs::Dirs;
-use std::error::Error;
-use std::future::Future;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use base64::{
+    Engine,
+    engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
+};
+use gaius::{
+    auth::{
+        client::*,
+        file::{OAuthFile, OAuthFileRequester},
+        handle::*,
+        spec::{CODEX, GROK, Nonce, OAuthKind, OAuthSpec, OPENAI_CLAIMS, Redirect},
+    },
+    dirs::Dirs,
+};
+use std::{
+    error::Error,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::Mutex,
+};
 use url::form_urlencoded;
 
 /// The login tests bind the ports the providers registered redirects on, so
@@ -1611,7 +1621,7 @@ async fn a_codex_login_will_not_move_off_the_port_it_registered() {
 /// bounded so a wait that never ends fails the test instead of hanging.
 async fn pasted_code(oauth: &OAuthClient, pasted: &str) -> Result<String, String> {
     let mut input: &[u8] = pasted.as_bytes();
-    wait_for(oauth.await_code_from(&mut input))
+    wait_for(oauth.await_code(&mut input))
         .await
         .expect("the login never took the paste")
         .map_err(|err| err.to_string())
@@ -1629,7 +1639,7 @@ async fn the_end_of_the_paste_leaves_the_browser_wait_running() {
     let state = state_of(&oauth.url);
     let mut input: &[u8] = b"";
 
-    let (code, _) = tokio::join!(wait_for(oauth.await_code_from(&mut input)), async {
+    let (code, _) = tokio::join!(wait_for(oauth.await_code(&mut input)), async {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let target = format!("/auth/callback?code=code-5&state={state}");
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();

@@ -234,6 +234,31 @@ impl Config {
         self.save()
     }
 
+    pub fn ensure_oauth_provider(&mut self, kind: OAuthKind) -> Result<(), Box<dyn Error>> {
+        if self
+            .provider
+            .iter()
+            .any(|provider| OAuthKind::from_lower_str(&provider.kind) == Some(kind))
+        {
+            return Ok(());
+        }
+
+        let spec = kind.spec();
+        let mut name = spec.display.to_string();
+        let mut suffix = 2;
+        while self.provider.iter().any(|provider| provider.name == name) {
+            name = format!("{} {}", spec.display, suffix);
+            suffix += 1;
+        }
+
+        self.add_provider(ProviderConfig {
+            name,
+            kind: kind.id().to_string(),
+            url: String::new(),
+            key: String::new(),
+        })
+    }
+
     fn save(&self) -> Result<(), Box<dyn Error>> {
         let path = Dirs::config_file()?;
         if let Some(parent) = path.parent() {

@@ -17,7 +17,13 @@ use gaius::{
     upgrade::Upgrader,
 };
 use pico_args::Arguments;
-use std::{convert::Infallible, error::Error, path::PathBuf, process};
+use std::{
+    convert::Infallible,
+    error::Error,
+    io::{Write, stdin, stdout},
+    path::PathBuf,
+    process,
+};
 
 struct Args {
     command: Option<Command>,
@@ -32,7 +38,7 @@ struct Args {
 enum Command {
     Setup,
     Upgrade,
-    Login(String),
+    Login(Option<String>),
     TokenRefresh(String),
     AcpMode,
 }
@@ -48,15 +54,7 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
         let command = match name.as_str() {
             "setup" => Command::Setup,
             "upgrade" => Command::Upgrade,
-            "login" => {
-                let provider = match pargs.free_from_str() {
-                    Ok(p) => p,
-                    Err(_) => {
-                        return Err("Missing provider".into());
-                    }
-                };
-                Command::Login(provider)
-            }
+            "login" => Command::Login(pargs.free_from_str().ok()),
             "token-refresh" => {
                 let provider = match pargs.free_from_str() {
                     Ok(p) => p,
@@ -71,6 +69,7 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
                 match acp_command {
                     // some clients add instead of replace the arguments for terminal auth
                     Ok(command) if command == "setup" => Command::Setup,
+                    Ok(command) if command == "login" => Command::Login(pargs.free_from_str().ok()),
                     Ok(command) => return Err(format!("Unknown acp command: {command}").into()),
                     Err(_) => Command::AcpMode,
                 }
@@ -194,7 +193,7 @@ fn print_help() {
     println!("  setup                     Run config file setup and exit");
     println!("  upgrade                   Upgrade to the latest release and exit");
     println!("  acp                       Run in ACP mode (agent client protocol)");
-    println!("  login <PROVIDER>          Log in to a provider and exit");
+    println!("  login [PROVIDER]          Log in to a provider and exit (prompts if omitted)");
     println!("  token-refresh <PROVIDER>  Force refresh the saved token and exit");
     println!(
         "                            (supported: {})",
@@ -217,9 +216,34 @@ fn provider_kind(what: &str, provider: &str) -> Result<OAuthKind, Box<dyn Error>
     })
 }
 
-async fn login(provider: &str) -> Result<(), Box<dyn Error>> {
-    let kind = provider_kind("log in to", provider)?;
-    OAuthHandle::get(kind)?.login().await
+async fn login(provider: Option<&str>) -> Result<(), Box<dyn Error>> {
+    let kind = match provider {
+        Some(provider) => provider_kind("log in to", provider)?,
+        None => select_oauth_kind()?,
+    };
+    OAuthHandle::login(kind).await
+}
+
+fn select_oauth_kind() -> Result<OAuthKind, Box<dyn Error>> {
+    println!();
+    println!("Select an OAuth provider:");
+    for (index, kind) in OAuthKind::ALL.iter().enumerate() {
+        println!("  {}. {}", index + 1, kind.spec().display);
+    }
+    print!("Choice [1-{}]: ", OAuthKind::ALL.len());
+    stdout().flush()?;
+
+    let mut choice = String::new();
+    stdin().read_line(&mut choice)?;
+    let index = choice.trim().parse::<usize>()?;
+    OAuthKind::ALL
+        .get(
+            index
+                .checked_sub(1)
+                .ok_or("Invalid OAuth provider selection")?,
+        )
+        .copied()
+        .ok_or_else(|| "Invalid OAuth provider selection".into())
 }
 
 async fn token_refresh(provider: &str) -> Result<(), Box<dyn Error>> {
@@ -281,7 +305,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         return match command {
             Command::Setup => Config::new().setup().await,
             Command::Upgrade => Upgrader::new()?.run().await,
-            Command::Login(provider) => login(&provider).await,
+            Command::Login(provider) => login(provider.as_deref()).await,
             Command::TokenRefresh(provider) => token_refresh(&provider).await,
             Command::AcpMode => run_acp().await,
         };

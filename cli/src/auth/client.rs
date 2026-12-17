@@ -12,12 +12,12 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{error::Error, net::SocketAddr, time::Duration};
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
 use url::{Url, form_urlencoded};
 
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
+pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 const ASSUMED_LIFETIME: Duration = Duration::from_hours(5 * 24);
 const VERIFIER_BYTES: usize = 32;
@@ -169,18 +169,7 @@ impl OAuthClient {
             .map_err(|_| Self::login_timed_out())?
     }
 
-    pub async fn await_code(&self) -> Result<String, Box<dyn Error>> {
-        println!("If the page shows a code to copy back instead of redirecting,");
-        println!("paste it here and press Enter:");
-        println!();
-
-        let mut paste = BufReader::new(tokio::io::stdin());
-        tokio::time::timeout(LOGIN_TIMEOUT, self.await_code_from(&mut paste))
-            .await
-            .map_err(|_| Self::login_timed_out())?
-    }
-
-    pub async fn await_code_from<R: AsyncBufRead + Unpin>(
+    pub async fn await_code<R: AsyncBufRead + Unpin>(
         &self,
         paste: &mut R,
     ) -> Result<String, Box<dyn Error>> {

@@ -1,5 +1,5 @@
 use gaius::{
-    auth::file::OAuthFile,
+    auth::{file::OAuthFile, spec::OAuthKind},
     config::{Config, ProviderConfig},
     dirs::Dirs,
 };
@@ -69,6 +69,62 @@ fn add_provider_persists_provider_to_config_file() {
         assert!(contents.contains("[[provider]]"));
         assert!(contents.contains("name = \"local\""));
         assert!(contents.contains("url = \"http://localhost:8080/v1\""));
+    });
+}
+
+#[test]
+fn ensure_oauth_provider_adds_and_persists_a_missing_subscription() {
+    with_temp_home(|_| {
+        let mut config = Config::new();
+        config.ensure_oauth_provider(OAuthKind::Grok).unwrap();
+
+        let providers = config.providers();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].name, "Grok");
+        assert_eq!(providers[0].kind, "grok");
+
+        let contents = std::fs::read_to_string(Dirs::config_file().unwrap()).unwrap();
+        assert!(contents.contains("name = \"Grok\""));
+        assert!(contents.contains("kind = \"grok\""));
+    });
+}
+
+#[test]
+fn ensure_oauth_provider_leaves_an_existing_subscription_alone() {
+    with_temp_home(|_| {
+        let mut config = Config::new();
+        config
+            .add_provider(ProviderConfig {
+                name: "my grok".to_string(),
+                kind: "GROK".to_string(),
+                url: String::new(),
+                key: String::new(),
+            })
+            .unwrap();
+
+        config.ensure_oauth_provider(OAuthKind::Grok).unwrap();
+        assert_eq!(config.providers().len(), 1);
+        assert_eq!(config.providers()[0].name, "my grok");
+    });
+}
+
+#[test]
+fn ensure_oauth_provider_avoids_an_existing_provider_name() {
+    with_temp_home(|_| {
+        let mut config = Config::new();
+        config
+            .add_provider(ProviderConfig {
+                name: "Grok".to_string(),
+                kind: "openai".to_string(),
+                url: "http://localhost:8080/v1".to_string(),
+                key: "test-key".to_string(),
+            })
+            .unwrap();
+
+        config.ensure_oauth_provider(OAuthKind::Grok).unwrap();
+        assert_eq!(config.providers().len(), 2);
+        assert_eq!(config.providers()[1].name, "Grok 2");
+        assert_eq!(config.providers()[1].kind, "grok");
     });
 }
 
