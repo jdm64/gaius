@@ -114,7 +114,7 @@ impl ProtocolV2 {
                 if let Some(t) = total
                     && let Some(s) = size
                 {
-                    let usage = UsageUpdate::new(*t as u64, *s as u64);
+                    let usage = UsageUpdate::new().used(*t as u64).size(*s as u64);
                     let usage = match cost {
                         Some(cost) => usage.cost(Cost::new(*cost, "USD")),
                         None => usage,
