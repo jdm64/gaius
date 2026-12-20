@@ -13,7 +13,7 @@ use crate::{
     agents::AgentDefinition,
     config::Config,
     harness::Mode,
-    models::{ModelDef, Models, ReasoningEffort},
+    models::{ModelDef, Models, ReasoningEffort, RecentModelDef},
     session::Session,
     skills::SkillRepo,
 };
@@ -202,6 +202,7 @@ impl ACPEngine {
         match self.replies.recv().await {
             Some(CommandReply::ModelSet(Ok(model))) => {
                 self.curr_model = model;
+                let _ = RecentModelDef::add(&self.curr_model);
                 Ok(())
             }
             Some(CommandReply::ModelSet(Err(err))) => Err(Error::internal_error().data(err)),
