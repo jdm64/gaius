@@ -179,14 +179,16 @@ impl Render {
                 Self::render_markdown(text, Some(text_width), None)
             }
             TuiMessage::UserPrompt(text) => {
-                vec![
-                    self.theme.user_prompt_bar_line(),
+                let mut lines = vec![self.theme.user_prompt_bar_line()];
+                lines.extend(text.split('\n').map(|line| {
+                    let line = line.strip_suffix('\r').unwrap_or(line);
                     Line::from(vec![
                         Span::styled(USER_PROMPT_BAR, self.theme.userbar_style()),
-                        Span::raw(text.clone()).style(self.theme.userbox_style()),
-                    ]),
-                    self.theme.user_prompt_bar_line(),
-                ]
+                        Span::raw(line.to_string()).style(self.theme.userbox_style()),
+                    ])
+                }));
+                lines.push(self.theme.user_prompt_bar_line());
+                lines
             }
             TuiMessage::ToolCall {
                 name,
