@@ -1,3 +1,24 @@
+## v0.8.0
+
+### New features
+- Session files are saved using a block append format instead of rewriting the full history on each save.
+- Discover global skills in `~/.config/gaius/skills` and `~/.agents/skills`, and project skills in `.agents/skills`. Add more directories with `[skills].global_dirs` and `[skills].project_dirs` in `config.toml`.
+- The `skill` tool accepts `resource_path` to read a file from a skill's directory.
+- Expanded Agent Client Protocol (ACP) support:
+  - Expose Plan mode as a configuration option and send ACP plan messages with the contents of a plan.
+  - Added a terminal auth method for provider OAuth login.
+
+### Improvements
+- Load skill bodies on demand to reduce memory use.
+- Remember recently selected models when switching models through ACP.
+- Running `gaius login` without a provider now uses a provider picker.
+- Fixed rendering of multiline prompts in the terminal UI.
+- When full thinking output is hidden, show a one-line preview with a count of hidden characters.
+- Skip rendering of encrypted thought signatures.
+- Changed the Ocean theme header to blue.
+- CI and release builds now fetch Git history and tags so build versions are calculated correctly.
+- Updated the README and website to use the current `ask` tool name.
+
 ## v0.7.0
 
 ### New features
