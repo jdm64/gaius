@@ -48,7 +48,7 @@ impl ColorTheme {
         match name {
             "ocean" => Self {
                 name: "ocean",
-                header: Color::LightCyan,
+                header: Color::LightBlue,
                 selected: Color::Blue,
                 thinking: Color::Cyan,
                 user_bar: Color::Blue,
