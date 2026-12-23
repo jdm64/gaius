@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use std::fmt::{self, Display, Formatter};
+
 use crate::{
     actor::HarnessActorClient,
     agents::Agents,
@@ -13,6 +15,7 @@ use crate::{
     },
     models::ReasoningEffort,
     session::Session,
+    skills::Skill,
     theme::ColorTheme,
     tui::TuiApp,
 };
@@ -77,7 +80,38 @@ define_commands! {
     Streaming => "streaming", "Toggle streaming mode";
 }
 
-impl PickListFilter for Command {
+#[derive(Clone, Debug)]
+pub enum CommandItem {
+    Builtin(Command),
+    Skill(Skill),
+}
+
+impl Display for CommandItem {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Builtin(command) => write!(f, "{command}"),
+            Self::Skill(skill) => write!(f, "sk:{}", skill.name),
+        }
+    }
+}
+
+impl CommandItem {
+    pub fn description(&self) -> &str {
+        match self {
+            Self::Builtin(command) => command.description(),
+            Self::Skill(skill) => &skill.description,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Builtin(command) => command.name(),
+            Self::Skill(skill) => &skill.name,
+        }
+    }
+}
+
+impl PickListFilter for CommandItem {
     fn normalize_query(input: &str) -> String {
         input
             .strip_prefix('/')
@@ -92,8 +126,13 @@ impl PickListFilter for Command {
 }
 
 impl Command {
-    pub fn list() -> Vec<Self> {
-        Self::ALL.to_vec()
+    pub fn list(skills: &[Skill]) -> Vec<CommandItem> {
+        Self::ALL
+            .iter()
+            .copied()
+            .map(CommandItem::Builtin)
+            .chain(skills.iter().cloned().map(CommandItem::Skill))
+            .collect()
     }
 
     pub async fn execute(

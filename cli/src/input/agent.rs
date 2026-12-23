@@ -76,14 +76,8 @@ impl InputMode {
             }
             KeyCode::Enter if !picker.is_empty() => {
                 if let Some(skill) = picker.selected_row() {
-                    match actor.run_skill(skill.name.clone()).await {
-                        Ok(()) => {
-                            app.editor.set_status(format!("Ran skill: {}", skill.name));
-                        }
-                        Err(err) => {
-                            app.editor
-                                .set_status(format!("Error running skill: {}", err));
-                        }
+                    if let Err(err) = actor.run_skill(skill.name.clone()).await {
+                        app.editor.set_status(format!("Error running skill: {err}"));
                     }
                     app.editor.clear_input();
                     return Self::PromptInput;

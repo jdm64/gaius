@@ -6,7 +6,7 @@ use crate::input::{file::FileEntry, model::ProviderInfoRow, picklist::PickList};
 use crate::render::Render;
 use crate::{
     agents::AgentDefinition,
-    commands::Command,
+    commands::CommandItem,
     models::{ModelDef, ModelPickerRow, ReasoningEffort},
     session::SessionPickerRow,
     skills::Skill,
@@ -32,7 +32,7 @@ impl Render {
         &self,
         frame: &mut Frame<'_>,
         area: Rect,
-        picker: &PickList<Command>,
+        picker: &PickList<CommandItem>,
     ) -> Option<Vec<(&'static str, &'static str)>> {
         self.draw_pick_list(
             frame,

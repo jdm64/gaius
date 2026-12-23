@@ -250,6 +250,13 @@ impl SkillRepo {
         self.skills.insert(skill.name.clone(), skill);
     }
 
+    pub fn replace(&mut self, skills: Vec<Skill>) {
+        self.skills = skills
+            .into_iter()
+            .map(|skill| (skill.name.clone(), skill))
+            .collect();
+    }
+
     pub fn list(&self) -> Vec<Skill> {
         let mut skills: Vec<Skill> = self.skills.values().cloned().collect();
         skills.sort_by(|a, b| a.name.cmp(&b.name));

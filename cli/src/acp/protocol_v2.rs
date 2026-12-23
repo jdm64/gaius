@@ -237,7 +237,7 @@ impl ACPProtocol for ProtocolV2 {
         ];
         let skills = engine.get_skills();
         commands.extend(skills.into_iter().map(|(name, description)| {
-            AvailableCommand::Command(Command::new(name.clone(), description.clone()))
+            AvailableCommand::Command(Command::new(format!("sk:{name}"), description.clone()))
         }));
         let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands));
         cx.send_notification(UpdateSessionNotification::new(session_id, update))

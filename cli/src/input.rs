@@ -11,12 +11,12 @@ pub mod session;
 use crate::{
     actor::{AnswerSender, HarnessActorClient},
     agents::AgentDefinition,
-    commands::Command,
+    commands::{Command, CommandItem},
     dirs::Dirs,
     input::{file::FileEntry, model::ProviderInfoRow, picklist::PickList},
     models::{ModelPickerRow, ReasoningEffort},
     session::SessionPickerRow,
-    skills::Skill,
+    skills::{Skill, SkillRepo},
     theme::ColorTheme,
     token_usage::SessionInfo,
     tui::TuiApp,
@@ -32,7 +32,7 @@ pub enum InputMode {
     Exit,
     PromptInput,
     Command {
-        picker: PickList<Command>,
+        picker: PickList<CommandItem>,
     },
     Session {
         picker: PickList<SessionPickerRow>,
@@ -175,7 +175,7 @@ impl InputMode {
     pub async fn handle_command(
         app: &mut TuiApp,
         key: KeyEvent,
-        mut picker: PickList<Command>,
+        mut picker: PickList<CommandItem>,
         actor: &HarnessActorClient,
     ) -> Self {
         app.editor.handle_input_cursor(key);
@@ -194,8 +194,19 @@ impl InputMode {
                 picker.move_down();
             }
             KeyCode::Enter if !picker.is_empty() => {
-                if let Some(command) = picker.selected_row().copied() {
-                    return Command::execute(app, actor, command).await;
+                if let Some(item) = picker.selected_row().cloned() {
+                    match item {
+                        CommandItem::Builtin(command) => {
+                            return Command::execute(app, actor, command).await;
+                        }
+                        CommandItem::Skill(skill) => {
+                            if let Err(err) = actor.run_skill(skill.name.clone()).await {
+                                app.editor.set_status(format!("Error running skill: {err}"));
+                            }
+                            app.editor.clear_input();
+                            return Self::PromptInput;
+                        }
+                    }
                 }
             }
             KeyCode::Backspace | KeyCode::Delete | KeyCode::Char(_) => {
@@ -259,6 +270,7 @@ pub struct PromptEditor {
     pub history_idx: Option<usize>,
     save_input: Option<String>,
     pub answer_tx: Option<AnswerSender>,
+    pub skill_repo: SkillRepo,
 }
 
 impl PromptEditor {
@@ -273,6 +285,7 @@ impl PromptEditor {
             history_idx: None,
             save_input: None,
             answer_tx: None,
+            skill_repo: SkillRepo::default(),
         }
     }
 
@@ -288,7 +301,7 @@ impl PromptEditor {
         }
 
         if input.starts_with('/') {
-            let commands = Command::list();
+            let commands = Command::list(&self.skill_repo.list());
             let mut picker = PickList::all(commands);
             picker.filter(input);
 

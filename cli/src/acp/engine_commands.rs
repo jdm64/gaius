@@ -37,7 +37,8 @@ impl ACPEngine {
     }
 
     async fn handle_skill(&mut self, command: &str, resp: Responder) -> Result<(), Error> {
-        let skill_name = command.strip_prefix('/').unwrap_or(command);
+        let command_name = command.strip_prefix('/').unwrap_or(command);
+        let skill_name = command_name.strip_prefix("sk:").unwrap_or(command_name);
         if !self.skills.has(skill_name) {
             return resp.respond_with_error(Error::invalid_params());
         };

@@ -208,11 +208,9 @@ impl ACPProtocol for ProtocolV1 {
             AvailableCommand::new("models-refresh", "Refresh the available models"),
         ];
         let skills = engine.get_skills();
-        commands.extend(
-            skills.into_iter().map(|(name, description)| {
-                AvailableCommand::new(name.clone(), description.clone())
-            }),
-        );
+        commands.extend(skills.into_iter().map(|(name, description)| {
+            AvailableCommand::new(format!("sk:{name}"), description.clone())
+        }));
         let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands));
         cx.send_notification(SessionNotification::new(session_id.to_string(), update))
     }

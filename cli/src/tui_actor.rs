@@ -2,13 +2,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use std::path::Path;
+
 use crate::{
     actor::{CommandReply, HarnessCommand, OperationResult},
     agents::Agents,
     harness::{HarnessMsg, HarnessSnapshot, Mode},
     input::{InputMode, picklist::PickList},
     models::{ModelDef, RecentModelDef},
-    skills::Skill,
+    skills::{Skill, SkillRepo},
     token_usage::SessionInfo,
     tui::{TuiApp, TuiMessage},
 };
@@ -83,6 +85,7 @@ impl TuiApp {
     pub fn handle_session_created(&mut self, result: OperationResult<HarnessSnapshot>) {
         match result {
             Ok(snapshot) => {
+                self.reload_skills(&snapshot.proj_dir);
                 self.save_snapshot(&snapshot);
                 self.clear_messages();
                 self.history.scroll_bottom();
@@ -117,6 +120,7 @@ impl TuiApp {
     ) -> Option<HarnessCommand> {
         match result {
             Ok(snapshot) => {
+                self.reload_skills(&snapshot.proj_dir);
                 self.save_snapshot(&snapshot);
                 self.clear_messages();
                 self.history.scroll_bottom();
@@ -134,6 +138,20 @@ impl TuiApp {
                     .set_status(format!("Error loading session: {}", err));
                 None
             }
+        }
+    }
+
+    pub fn reload_skills(&mut self, workspace: &Path) {
+        if !self.editor.skill_repo.needs_reload(workspace) {
+            return;
+        }
+        match SkillRepo::load(workspace, &self.config) {
+            Ok(repo) => {
+                self.editor.skill_repo = repo;
+            }
+            Err(err) => self
+                .editor
+                .set_status(format!("Error loading skills: {err}")),
         }
     }
 
@@ -196,8 +214,9 @@ impl TuiApp {
         match result {
             Ok(skills) => {
                 let count = skills.len();
+                self.editor.skill_repo.replace(skills);
                 if let InputMode::Skills { picker } = &mut self.editor.mode {
-                    picker.replace_rows(skills);
+                    picker.replace_rows(self.editor.skill_repo.list());
                     picker.filter(&self.editor.input);
                 }
                 self.editor.set_status(format!("Reloaded {} skills", count));

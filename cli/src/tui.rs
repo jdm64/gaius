@@ -136,6 +136,7 @@ impl TuiApp {
         let initial_snapshot = harness.snapshot();
         let (actor, mut actor_rx) = HarnessActorClient::new(harness)?;
         self.save_snapshot(&initial_snapshot);
+        self.reload_skills(&initial_snapshot.proj_dir);
 
         if initial_snapshot.model.id.is_empty() {
             self.push_message(TuiMessage::SystemMessage(
