@@ -18,6 +18,7 @@ const DESCRIPTION_MAX_LEN: usize = 1024;
 pub struct Skill {
     pub name: String,
     pub description: String,
+    pub ui_only: bool,
     pub path: PathBuf,
 }
 
@@ -166,11 +167,15 @@ impl SkillRepo {
     }
 
     pub fn sys_prompt(&self) -> Option<String> {
-        if self.skills.is_empty() {
+        let mut sorted_skills: Vec<&Skill> = self
+            .skills
+            .values()
+            .filter(|skill| !skill.ui_only)
+            .collect();
+        if sorted_skills.is_empty() {
             return None;
         }
         let mut lines = vec!["## Skills".to_string()];
-        let mut sorted_skills: Vec<&Skill> = self.skills.values().collect();
         sorted_skills.sort_by_key(|s| &s.name);
         for skill in sorted_skills {
             lines.push(format!("- {}: {}", skill.name, skill.description));
@@ -190,6 +195,7 @@ impl SkillRepo {
         let frontmatter = rest[..end_idx].trim();
         let mut name = None;
         let mut description = None;
+        let mut ui_only = false;
         for line in frontmatter.lines() {
             let line = line.trim();
             if line.is_empty() {
@@ -202,6 +208,14 @@ impl SkillRepo {
             match key {
                 "name" => name = Some(value.to_string()),
                 "description" => description = Some(value.to_string()),
+                "ui-only" => {
+                    ui_only = value.parse::<bool>().map_err(|_| {
+                        format!(
+                            "Invalid 'ui-only' value '{}': expected true or false",
+                            value
+                        )
+                    })?;
+                }
                 _ => {}
             }
         }
@@ -231,6 +245,7 @@ impl SkillRepo {
         Ok(Skill {
             name,
             description,
+            ui_only,
             path: path
                 .parent()
                 .unwrap_or_else(|| Path::new("."))

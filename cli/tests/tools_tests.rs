@@ -540,6 +540,7 @@ async fn skill_tool_returns_body_for_existing_skill() {
     repo.insert(Skill {
         name: "test-skill".to_string(),
         description: "A test skill".to_string(),
+        ui_only: false,
         path: skill_dir.clone(),
     });
 
@@ -808,6 +809,7 @@ fn test_build_tools_without_plan() {
     skill_repo.insert(Skill {
         name: "test-skill".into(),
         description: "description".into(),
+        ui_only: false,
         path: Default::default(),
     });
     let engine = ToolEngine::new(skill_repo, std::env::current_dir().unwrap(), 30000, 60);

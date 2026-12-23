@@ -23,6 +23,7 @@ fn skill(name: &str) -> Skill {
     Skill {
         name: name.to_string(),
         description: format!("the {name} skill"),
+        ui_only: false,
         path: Default::default(),
     }
 }

@@ -146,6 +146,7 @@ fn test_parse_valid_skill() {
 
     assert_eq!(skill.name, "my-skill");
     assert_eq!(skill.description, "A test skill");
+    assert!(!skill.ui_only);
     assert_eq!(skill.path, skill_dir);
 
     cleanup_test_dir(&dir);
@@ -225,6 +226,7 @@ fn test_skill_repo_find_loads_body_on_demand() {
     repo.insert(Skill {
         name: "test".to_string(),
         description: "A test skill".to_string(),
+        ui_only: false,
         path: skill_dir,
     });
     assert_eq!(repo.load_body("test").unwrap(), "Test body");
@@ -242,6 +244,7 @@ fn test_skill_repo_load_resource() {
     repo.insert(Skill {
         name: "test".to_string(),
         description: "A test skill".to_string(),
+        ui_only: false,
         path: skill_dir,
     });
 
@@ -260,11 +263,13 @@ fn test_skill_repo_sys_prompt() {
     repo.insert(Skill {
         name: "alpha".to_string(),
         description: "Alpha skill".to_string(),
+        ui_only: false,
         path: Default::default(),
     });
     repo.insert(Skill {
         name: "beta".to_string(),
         description: "Beta skill".to_string(),
+        ui_only: false,
         path: Default::default(),
     });
 
@@ -277,6 +282,39 @@ fn test_skill_repo_sys_prompt() {
     let alpha_pos = prompt.find("alpha").unwrap();
     let beta_pos = prompt.find("beta").unwrap();
     assert!(alpha_pos < beta_pos);
+}
+
+#[test]
+fn test_ui_only_skills_are_excluded_from_system_prompt() {
+    let dir = fresh_temp_dir("ui-only");
+    let skill_dir = dir.join("ui-helper");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: ui-helper\ndescription: UI-only helper\nui-only: true\n---\n\nBody.",
+    )
+    .unwrap();
+
+    let name_regex = Regex::new(SKILL_NAME_PATTERN).unwrap();
+    let skill = SkillRepo::parse_skill_file(&skill_dir.join("SKILL.md"), &name_regex).unwrap();
+    assert!(skill.ui_only);
+
+    let mut repo = SkillRepo::default();
+    repo.insert(skill);
+    assert!(repo.sys_prompt().is_none());
+
+    repo.insert(Skill {
+        name: "agent-skill".into(),
+        description: "skill for the agent".into(),
+        ui_only: false,
+        path: PathBuf::new(),
+    });
+    assert_eq!(
+        "## Skills\n- agent-skill: skill for the agent",
+        repo.sys_prompt().unwrap()
+    );
+
+    cleanup_test_dir(&dir);
 }
 
 #[test]

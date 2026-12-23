@@ -127,6 +127,18 @@ global_dirs = ["~/.claude/skills"]
 project_dirs = [".claude/skills"]
 ```
 
+### Skill definitions
+
+```yaml
+---
+name: demo-skill
+description: A skill that doesn't load into the system prompt
+ui-only: true
+---
+
+Body of skill
+```
+
 ### Agent definitions
 
 Custom agents can be defined in `~/.config/gaius/agents/*.toml`:
