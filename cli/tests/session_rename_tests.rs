@@ -32,7 +32,7 @@ fn renaming_an_active_session_preserves_history_on_next_save() {
     let original_len = fs::metadata(&path).unwrap().len();
 
     // The picker uses a separate Session instance and replaces the file.
-    let mut picker_session = Session::new_named(id).unwrap();
+    let mut picker_session = Session::from_named(id).unwrap();
     let long_name = "A much longer name for the active conversation";
     picker_session.rename(long_name.into()).unwrap();
     assert!(fs::metadata(&path).unwrap().len() > original_len);

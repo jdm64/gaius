@@ -172,6 +172,7 @@ fn v2_requests_dispatch_to_the_neutral_request_types() {
             ACPRequest::ResumeSession(_) => "session/resume",
             ACPRequest::CloseSession(_) => "session/close",
             ACPRequest::DeleteSession(_) => "session/delete",
+            ACPRequest::SetSessionTitle(_) => "session/set_title",
             ACPRequest::SetConfig(_) => "session/set_config_option",
             ACPRequest::Prompt(_) => "session/prompt",
             ACPRequest::Other => "other",

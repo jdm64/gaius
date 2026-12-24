@@ -128,6 +128,9 @@ impl From<ClientRequest> for ACPRequest {
             ClientRequest::DeleteSessionRequest(data) => {
                 Self::DeleteSession(Box::new(DeleteSessionV2 { data }))
             }
+            ClientRequest::SetSessionTitleRequest(data) => {
+                Self::SetSessionTitle(Box::new(SetSessionTitleV2 { data }))
+            }
             ClientRequest::SetSessionConfigOptionRequest(data) => {
                 Self::SetConfig(Box::new(SetSessionConfigOptionV2 { data }))
             }
@@ -163,7 +166,9 @@ impl InitializeV2 {
     fn build_init() -> InitializeResponse {
         let ver = Implementation::new("gaius", env!("GIT_VERSION"));
         let msg = InitializeResponse::new(ProtocolVersion::V2, ver);
-        let sess = SessionCapabilities::new().delete(SessionDeleteCapabilities::new());
+        let sess = SessionCapabilities::new()
+            .delete(SessionDeleteCapabilities::new())
+            .title(SessionTitleCapabilities::new());
         let auth = AgentAuthCapabilities::new();
         let setup_auth =
             AuthMethodTerminal::new("setup", "Setup config file").args(vec!["setup".into()]);
@@ -328,6 +333,28 @@ impl DeleteSession for DeleteSessionV2 {
 
     fn success(self: Box<Self>, resp: Responder) -> Result<(), Error> {
         reply(resp, DeleteSessionResponse::new())
+    }
+}
+
+pub struct SetSessionTitleV2 {
+    data: Box<SetSessionTitleRequest>,
+}
+
+impl SetSessionTitle for SetSessionTitleV2 {
+    fn session_id(&self) -> String {
+        self.data.session_id.to_string()
+    }
+
+    fn title(&self) -> String {
+        self.data.title.clone()
+    }
+
+    fn session_not_found(&self, resp: Responder) -> Result<(), Error> {
+        reply_no_session(resp, self.data.session_id.clone())
+    }
+
+    fn success(self: Box<Self>, resp: Responder) -> Result<(), Error> {
+        reply(resp, SetSessionTitleResponse::new(self.data.title.clone()))
     }
 }
 

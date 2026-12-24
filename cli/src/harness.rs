@@ -194,7 +194,7 @@ impl Harness {
         create_session: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let mut session = match session_id {
-            Some(id) => Session::new_named(id)?,
+            Some(id) => Session::from_named(id)?,
             None if create_session => Session::default(),
             None => Session::new_temp(),
         };
@@ -348,7 +348,7 @@ impl Harness {
     }
 
     pub fn load_session_by_id(&mut self, session_id: &str) -> Result<(), Box<dyn Error>> {
-        self.load_session(Session::new_named(session_id.to_string())?)
+        self.load_session(Session::from_named(session_id.to_string())?)
     }
 
     pub fn load_session(&mut self, session: Session) -> Result<(), Box<dyn Error>> {

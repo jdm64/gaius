@@ -141,6 +141,11 @@ impl From<ClientRequest> for ACPRequest {
                     data: Box::new(data),
                 }))
             }
+            ClientRequest::SetSessionTitleRequest(data) => {
+                Self::SetSessionTitle(Box::new(SetSessionTitleV1 {
+                    data: Box::new(data),
+                }))
+            }
             ClientRequest::SetSessionConfigOptionRequest(data) => {
                 Self::SetConfig(Box::new(SetSessionConfigOptionV1 {
                     data: Box::new(data),
@@ -189,7 +194,8 @@ impl InitializeV1 {
             .list(SessionListCapabilities::new())
             .resume(SessionResumeCapabilities::new())
             .close(SessionCloseCapabilities::new())
-            .delete(SessionDeleteCapabilities::new());
+            .delete(SessionDeleteCapabilities::new())
+            .title(SessionTitleCapabilities::new());
         let auth = AgentAuthCapabilities::new();
         let setup_auth =
             AuthMethodTerminal::new("setup", "Setup config file").args(vec!["setup".into()]);
@@ -375,6 +381,28 @@ impl DeleteSession for DeleteSessionV1 {
 
     fn success(self: Box<Self>, resp: Responder) -> Result<(), Error> {
         reply(resp, DeleteSessionResponse::new())
+    }
+}
+
+pub struct SetSessionTitleV1 {
+    data: Box<SetSessionTitleRequest>,
+}
+
+impl SetSessionTitle for SetSessionTitleV1 {
+    fn session_id(&self) -> String {
+        self.data.session_id.to_string()
+    }
+
+    fn title(&self) -> String {
+        self.data.title.clone()
+    }
+
+    fn session_not_found(&self, resp: Responder) -> Result<(), Error> {
+        reply_no_session(resp, self.data.session_id.clone())
+    }
+
+    fn success(self: Box<Self>, resp: Responder) -> Result<(), Error> {
+        reply(resp, SetSessionTitleResponse::new(self.data.title.clone()))
     }
 }
 

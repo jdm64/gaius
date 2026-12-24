@@ -234,11 +234,37 @@ impl ACPEngine {
             ACPRequest::ResumeSession(data) => self.handle_session_resume(data, resp, cx).await?,
             ACPRequest::CloseSession(data) => self.handle_session_close(data, resp).await?,
             ACPRequest::DeleteSession(data) => self.handle_session_delete(data, resp).await?,
+            ACPRequest::SetSessionTitle(data) => self.handle_set_session_title(data, resp).await?,
             ACPRequest::SetConfig(data) => self.handle_set_config(data, resp).await?,
             ACPRequest::Prompt(data) => self.handle_prompt(data, resp, cx).await?,
             _ => resp.respond_with_error(Error::method_not_found())?,
         }
         Ok(())
+    }
+
+    pub async fn handle_set_session_title(
+        &mut self,
+        data: Box<dyn SetSessionTitle>,
+        resp: Responder,
+    ) -> Result<(), Error> {
+        let session_id = data.session_id();
+        if !Session::exists(&session_id) {
+            data.session_not_found(resp)?;
+            return Ok(());
+        }
+
+        let mut session = match Session::from_named(session_id.clone()) {
+            Ok(session) => session,
+            Err(err) => {
+                resp.respond_with_error(Error::internal_error().data(err.to_string()))?;
+                return Ok(());
+            }
+        };
+        if let Err(err) = session.rename(data.title()) {
+            resp.respond_with_error(Error::internal_error().data(err.to_string()))?;
+            return Ok(());
+        }
+        data.success(resp)
     }
 
     pub async fn handle_set_config(

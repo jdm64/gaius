@@ -227,7 +227,7 @@ impl Session {
         }
     }
 
-    pub fn new_named(name: String) -> Result<Self, Box<dyn Error>> {
+    pub fn from_named(name: String) -> Result<Self, Box<dyn Error>> {
         Dirs::validate_session_id(name.as_str())?;
         Ok(Self {
             id: Some(name),

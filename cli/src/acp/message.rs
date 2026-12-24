@@ -27,6 +27,7 @@ pub enum ACPRequest {
     ResumeSession(Box<dyn ResumeSession>),
     CloseSession(Box<dyn CloseSession>),
     DeleteSession(Box<dyn DeleteSession>),
+    SetSessionTitle(Box<dyn SetSessionTitle>),
     SetConfig(Box<dyn SetConfig>),
     Prompt(Box<dyn Prompt>),
     Other,
@@ -79,6 +80,13 @@ pub trait CloseSession: Send {
 
 pub trait DeleteSession: Send {
     fn session_id(&self) -> String;
+    fn success(self: Box<Self>, resp: Responder) -> Result<(), Error>;
+}
+
+pub trait SetSessionTitle: Send {
+    fn session_id(&self) -> String;
+    fn title(&self) -> String;
+    fn session_not_found(&self, resp: Responder) -> Result<(), Error>;
     fn success(self: Box<Self>, resp: Responder) -> Result<(), Error>;
 }
 
