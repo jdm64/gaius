@@ -13,7 +13,9 @@ const HOOK_OPTIONS: [&str; 4] = [KEEP_OPTION, CLEAR_OPTION, REFINE_OPTION, STOP_
 const QUESTION_TITLE: &str = "How to proceed with the plan?";
 
 const SYSTEM_PROMPT: &str =
-    "You MUST use the plan tool before editing any files because the user switched to Plan mode.";
+    "You are in Plan mode. Do not implement the request or modify files or system state.
+    Your job is to research the request and produce a plan that is specific enough to
+    implement and clear enough for the user to evaluate.";
 const REFINE_PROMPT: &str = "Call the plan tool again making the following changes:";
 const IMPLEMENT_PROMPT: &str = "Implement the following plan";
 const IMPLEMENT_DETAILS_PROMPT: &str = "Implement the plan with the following changes:";
