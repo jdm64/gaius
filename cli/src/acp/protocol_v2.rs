@@ -4,7 +4,7 @@
 
 use crate::{
     acp::{
-        engine::ACPEngine, message_v2::ConfigBuilderV2, protocol::ACPProtocol, reply,
+        engine::ACPEngine, protocol::ACPProtocol, reply, request_v2::ConfigBuilderV2,
         state::PendingPrompts,
     },
     actor::{AnswerSender, FinishedReason},

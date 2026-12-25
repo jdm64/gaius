@@ -5,8 +5,8 @@
 use gaius::{
     acp::{
         engine::ACPEngine,
-        message_v1::ConfigBuilderV1,
         protocol_v1::ProtocolV1,
+        request_v1::ConfigBuilderV1,
         state::{PendingPrompts, SessState},
     },
     actor::HarnessActorClient,

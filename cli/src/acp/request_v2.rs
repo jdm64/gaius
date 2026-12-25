@@ -3,7 +3,7 @@
  */
 
 use crate::{
-    acp::{engine::ACPEngine, message::*, protocol_v2::ProtocolV2, reply},
+    acp::{engine::ACPEngine, protocol_v2::ProtocolV2, reply, request::*},
     harness::HarnessMsg,
     models::ReasoningEffort,
     session::Session,

@@ -5,12 +5,12 @@
 pub mod engine;
 pub mod engine_commands;
 pub mod event;
-pub mod message;
-pub mod message_v1;
-pub mod message_v2;
 pub mod protocol;
 pub mod protocol_v1;
 pub mod protocol_v2;
+pub mod request;
+pub mod request_v1;
+pub mod request_v2;
 pub mod setup;
 pub mod setup_v1;
 pub mod setup_v2;

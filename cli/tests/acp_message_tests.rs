@@ -1,5 +1,5 @@
 use agent_client_protocol::v1::schema::{ClientRequest, PromptRequest};
-use gaius::acp::message::ACPRequest;
+use gaius::acp::request::ACPRequest;
 use serde_json::json;
 use std::path::Path;
 

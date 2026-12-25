@@ -4,8 +4,8 @@
 
 use crate::{
     acp::{
-        message::*,
         protocol::ACPProtocol,
+        request::*,
         setup::EngineSetup,
         state::{PendingPrompts, SessState},
     },

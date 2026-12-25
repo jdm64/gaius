@@ -10,8 +10,8 @@ use agent_client_protocol::{
 };
 use gaius::{
     acp::{
-        message::{ACPNotification, ACPRequest},
-        message_v2::InitializeV2,
+        request::{ACPNotification, ACPRequest},
+        request_v2::InitializeV2,
         setup_v1::ACPSetupV1,
         setup_v2::ACPSetupV2,
     },
