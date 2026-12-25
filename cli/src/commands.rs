@@ -12,6 +12,7 @@ use crate::{
     input::{
         InputMode,
         picklist::{PickList, PickListFilter},
+        session::ToPickList,
     },
     models::ReasoningEffort,
     session::Session,
@@ -155,7 +156,7 @@ impl Command {
             }
             Self::Sessions => {
                 return InputMode::Session {
-                    picker: Session::picker_rows(Session::list(None), ""),
+                    picker: Session::list(None).to_rows(""),
                 };
             }
             Self::Models => {

@@ -4,17 +4,14 @@
 
 use crate::{
     dirs::Dirs,
-    input::picklist::{PickList, PickListFilter},
     session_legacy::deserialize_v4,
     token_usage::UsageTotals,
 };
-use chrono::{DateTime, Local};
 use genai::chat::{ChatMessage, ChatRole, MessageContent, Usage};
 use rmp_serde::{Deserializer, Serializer};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
-    collections::BTreeSet,
     env::current_dir,
     error::Error,
     fs::{self, File, OpenOptions},
@@ -105,107 +102,6 @@ pub struct Session {
     persisted_len: Cell<u64>,
     log_version: Cell<i32>,
     pub append_dirty: Cell<bool>,
-}
-
-pub enum SessionPickerRow {
-    Header(String),
-    Session(Session),
-}
-
-impl SessionPickerRow {
-    pub fn id(&self) -> Option<String> {
-        match self {
-            Self::Session(session) => session.id.clone(),
-            _ => None,
-        }
-    }
-}
-
-impl PickListFilter for SessionPickerRow {
-    fn matches_query(&self, query: &str) -> bool {
-        match self {
-            Self::Header(_) => false,
-            Self::Session(session) => {
-                query.is_empty()
-                    || session.display_name().to_lowercase().contains(query)
-                    || session
-                        .id
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(query)
-            }
-        }
-    }
-}
-
-impl PickList<SessionPickerRow> {
-    pub fn selected_session(&self) -> Option<&Session> {
-        self.selected_row().and_then(|x| match x {
-            SessionPickerRow::Session(session) => Some(session),
-            SessionPickerRow::Header(_) => None,
-        })
-    }
-
-    pub fn selected_session_mut(&mut self) -> Option<&mut Session> {
-        self.selected_row_mut().and_then(|x| match x {
-            SessionPickerRow::Session(session) => Some(session),
-            SessionPickerRow::Header(_) => None,
-        })
-    }
-
-    pub fn display_rows(&self) -> Vec<usize> {
-        if self.filtered.is_empty() {
-            return Vec::new();
-        }
-
-        let selected: BTreeSet<usize> = self.filtered.iter().copied().collect();
-        let mut display_rows = Vec::new();
-        for (index, row) in self.rows.iter().enumerate() {
-            match row {
-                SessionPickerRow::Session(_) if selected.contains(&index) => {
-                    display_rows.push(index);
-                }
-                SessionPickerRow::Header(_) => {
-                    let has_selected_session = self.rows[index + 1..]
-                        .iter()
-                        .enumerate()
-                        .take_while(|(_, row)| !matches!(row, SessionPickerRow::Header(_)))
-                        .any(|(offset, row)| {
-                            matches!(row, SessionPickerRow::Session(_))
-                                && selected.contains(&(index + 1 + offset))
-                        });
-                    if has_selected_session {
-                        display_rows.push(index);
-                    }
-                }
-                SessionPickerRow::Session(_) => {}
-            }
-        }
-        display_rows
-    }
-}
-
-impl Session {
-    pub fn picker_rows(sessions: Vec<Session>, query: &str) -> PickList<SessionPickerRow> {
-        let mut rows = Vec::new();
-        let mut current_day = None;
-
-        for session in sessions {
-            let date: DateTime<Local> = session.modified.into();
-            let day = date.date_naive();
-            if current_day != Some(day) {
-                rows.push(SessionPickerRow::Header(
-                    date.format("%a, %d %b %Y").to_string(),
-                ));
-                current_day = Some(day);
-            }
-            rows.push(SessionPickerRow::Session(session));
-        }
-        let mut picker = PickList::all(rows);
-        picker.filter(query);
-        picker
-    }
 }
 
 impl Default for Session {

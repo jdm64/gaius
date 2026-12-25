@@ -13,9 +13,10 @@ use crate::{
     agents::AgentDefinition,
     commands::{Command, CommandItem},
     dirs::Dirs,
-    input::{file::FileEntry, model::ProviderInfoRow, picklist::PickList},
+    input::{
+        file::FileEntry, model::ProviderInfoRow, picklist::PickList, session::SessionPickerRow,
+    },
     models::{ModelPickerRow, ReasoningEffort},
-    session::SessionPickerRow,
     skills::{Skill, SkillRepo},
     theme::ColorTheme,
     token_usage::SessionInfo,

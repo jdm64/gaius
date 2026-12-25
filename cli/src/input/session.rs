@@ -4,12 +4,17 @@
 
 use crate::{
     actor::HarnessActorClient,
-    input::{InputMode, PromptEditor, picklist::PickList},
-    session::{Session, SessionPickerRow},
+    input::{
+        InputMode, PromptEditor,
+        picklist::{PickList, PickListFilter},
+    },
+    session::Session,
     token_usage::SessionInfo,
     tui::TuiApp,
 };
+use chrono::{DateTime, Local};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::collections::BTreeSet;
 
 impl InputMode {
     pub async fn handle_session(
@@ -59,8 +64,7 @@ impl InputMode {
                         app.editor
                             .set_status(format!("Error deleting session: {}", e));
                     } else {
-                        picker
-                            .replace(Session::picker_rows(Session::list(None), &app.editor.input));
+                        picker.replace(Session::list(None).to_rows(&app.editor.input));
                         app.editor
                             .set_status(format!("Deleted session: {}", display_name));
                     }
@@ -98,7 +102,7 @@ impl InputMode {
                 }
             }
             _ if PromptEditor::input_changed_key(key) => {
-                picker.replace(Session::picker_rows(Session::list(None), &app.editor.input));
+                picker.replace(Session::list(None).to_rows(&app.editor.input));
             }
             _ => {}
         };
@@ -139,7 +143,7 @@ impl InputMode {
                 let selected_id = session.id.clone();
                 match session.rename(new_name.clone()) {
                     Ok(()) => {
-                        picker.replace(Session::picker_rows(Session::list(None), ""));
+                        picker.replace(Session::list(None).to_rows(""));
                         if let Some(selected_id) = selected_id {
                             picker.selected = picker
                                 .filtered
@@ -179,5 +183,110 @@ impl PromptEditor {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => InputMode::Exit,
             _ => InputMode::SessionInfo { info },
         }
+    }
+}
+
+pub enum SessionPickerRow {
+    Header(String),
+    Session(Session),
+}
+
+impl SessionPickerRow {
+    pub fn id(&self) -> Option<String> {
+        match self {
+            Self::Session(session) => session.id.clone(),
+            _ => None,
+        }
+    }
+}
+
+impl PickListFilter for SessionPickerRow {
+    fn matches_query(&self, query: &str) -> bool {
+        match self {
+            Self::Header(_) => false,
+            Self::Session(session) => {
+                query.is_empty()
+                    || session.display_name().to_lowercase().contains(query)
+                    || session
+                        .id
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains(query)
+            }
+        }
+    }
+}
+
+impl PickList<SessionPickerRow> {
+    pub fn selected_session(&self) -> Option<&Session> {
+        self.selected_row().and_then(|x| match x {
+            SessionPickerRow::Session(session) => Some(session),
+            SessionPickerRow::Header(_) => None,
+        })
+    }
+
+    pub fn selected_session_mut(&mut self) -> Option<&mut Session> {
+        self.selected_row_mut().and_then(|x| match x {
+            SessionPickerRow::Session(session) => Some(session),
+            SessionPickerRow::Header(_) => None,
+        })
+    }
+
+    pub fn display_rows(&self) -> Vec<usize> {
+        if self.filtered.is_empty() {
+            return Vec::new();
+        }
+
+        let selected: BTreeSet<usize> = self.filtered.iter().copied().collect();
+        let mut display_rows = Vec::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            match row {
+                SessionPickerRow::Session(_) if selected.contains(&index) => {
+                    display_rows.push(index);
+                }
+                SessionPickerRow::Header(_) => {
+                    let has_selected_session = self.rows[index + 1..]
+                        .iter()
+                        .enumerate()
+                        .take_while(|(_, row)| !matches!(row, SessionPickerRow::Header(_)))
+                        .any(|(offset, row)| {
+                            matches!(row, SessionPickerRow::Session(_))
+                                && selected.contains(&(index + 1 + offset))
+                        });
+                    if has_selected_session {
+                        display_rows.push(index);
+                    }
+                }
+                SessionPickerRow::Session(_) => {}
+            }
+        }
+        display_rows
+    }
+}
+
+pub trait ToPickList<T> {
+    fn to_rows(self, query: &str) -> PickList<T>;
+}
+
+impl ToPickList<SessionPickerRow> for Vec<Session> {
+    fn to_rows(self, query: &str) -> PickList<SessionPickerRow> {
+        let mut rows = Vec::new();
+        let mut current_day = None;
+
+        for session in self {
+            let date: DateTime<Local> = session.modified.into();
+            let day = date.date_naive();
+            if current_day != Some(day) {
+                rows.push(SessionPickerRow::Header(
+                    date.format("%a, %d %b %Y").to_string(),
+                ));
+                current_day = Some(day);
+            }
+            rows.push(SessionPickerRow::Session(session));
+        }
+        let mut picker = PickList::all(rows);
+        picker.filter(query);
+        picker
     }
 }

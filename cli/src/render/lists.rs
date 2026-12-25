@@ -2,13 +2,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::input::{file::FileEntry, model::ProviderInfoRow, picklist::PickList};
-use crate::render::Render;
 use crate::{
     agents::AgentDefinition,
     commands::CommandItem,
+    input::{
+        file::FileEntry, model::ProviderInfoRow, picklist::PickList, session::SessionPickerRow,
+    },
     models::{ModelDef, ModelPickerRow, ReasoningEffort},
-    session::SessionPickerRow,
+    render::Render,
     skills::Skill,
     token_usage::SessionInfo,
 };
