@@ -23,6 +23,11 @@ impl ACPEngine {
                     return resp.respond_with_error(error);
                 }
             }
+            "/plan" => {
+                if let Err(error) = self.handle_toggle_plan(cx).await {
+                    return resp.respond_with_error(error);
+                }
+            }
             _ => {
                 self.handle_skill(command, resp).await?;
                 return Ok(());
@@ -34,6 +39,21 @@ impl ACPEngine {
             None => return resp.respond_with_error(Error::internal_error()),
         };
         self.protocol.send_command_finished(session_id, resp, cx)
+    }
+
+    async fn handle_toggle_plan(&mut self, cx: &ConnectionTo<Client>) -> Result<(), Error> {
+        let mode = if self.curr_mode.is_plan() {
+            "default"
+        } else {
+            "plan"
+        };
+        self.set_mode(mode.to_string()).await?;
+        let session_id = self.sess_state.get_id().ok_or_else(Error::internal_error)?;
+        self.protocol.send_config_update(self, &session_id, cx)?;
+        let msg = format!("Mode = {mode}");
+        self.protocol.send_agent_msg(&session_id, msg, cx);
+
+        Ok(())
     }
 
     async fn handle_skill(&mut self, command: &str, resp: Responder) -> Result<(), Error> {

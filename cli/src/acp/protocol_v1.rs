@@ -203,6 +203,7 @@ impl ACPProtocol for ProtocolV1 {
         cx: &ConnectionTo<Client>,
     ) -> Result<(), Error> {
         let mut commands = vec![
+            AvailableCommand::new(GaiusCommand::Plan.name(), GaiusCommand::Plan.description()),
             AvailableCommand::new(GaiusCommand::Info.name(), GaiusCommand::Info.description()),
             AvailableCommand::new("models-refresh", "Refresh the available models"),
         ];

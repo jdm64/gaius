@@ -226,6 +226,10 @@ impl ACPProtocol for ProtocolV2 {
     ) -> Result<(), Error> {
         let mut commands = vec![
             AvailableCommand::Command(Command::new(
+                GaiusCommand::Plan.name(),
+                GaiusCommand::Plan.description(),
+            )),
+            AvailableCommand::Command(Command::new(
                 GaiusCommand::Info.name(),
                 GaiusCommand::Info.description(),
             )),
