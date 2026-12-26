@@ -2,8 +2,10 @@ use gaius::{
     agents::AgentTools,
     harness::Mode,
     skills::{Skill, SkillRepo},
-    tool_engine::{ToolEngine, ToolResult},
-    tools::ToolName::{self},
+    tools::{
+        engine::{ToolEngine, ToolResult},
+        spec::ToolName,
+    },
 };
 use serde_json::json;
 use std::{

@@ -14,8 +14,7 @@ use gaius::{
     rate_limit::{is_rate_limit_error, is_webc_rate_limit},
     session::SessionFile,
     token_usage::UsageTotals,
-    tool_engine::ToolStatus,
-    tools::ToolName,
+    tools::{engine::ToolStatus, spec::ToolName},
 };
 use genai::{
     Error as GenaiError, ModelIden,

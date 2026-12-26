@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::{tools::ArgName, util::time_now};
+use crate::{tools::spec::ArgName, util::time_now};
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},

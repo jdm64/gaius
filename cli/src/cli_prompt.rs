@@ -7,7 +7,7 @@ use crate::{
     harness::{Harness, HarnessMsg, HarnessSnapshot, UserRequest},
     render::util::RenderUtil,
     token_usage::format_arrows,
-    tool_engine::ToolStatus,
+    tools::engine::ToolStatus,
 };
 use std::{
     error::Error,

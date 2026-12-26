@@ -2,7 +2,7 @@ use gaius::{
     config::Config,
     diff_view::DiffView,
     harness::{HarnessMsg, Mode},
-    tool_engine::ToolStatus,
+    tools::engine::ToolStatus,
     tui::{TuiApp, TuiMessage},
 };
 

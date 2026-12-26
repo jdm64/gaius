@@ -6,7 +6,7 @@ use crate::{
     diff_view::DiffView,
     harness::{Harness, HarnessMsg, metrics::SessionMetrics},
     models::ModelDef,
-    tool_engine::ToolStatus,
+    tools::engine::ToolStatus,
 };
 use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart, MessageContent};
 use serde_json::{Value, json};

@@ -11,8 +11,7 @@ use crate::{
         util::{RenderUtil, USER_PROMPT_BAR},
     },
     theme::ColorTheme,
-    tool_engine::ToolStatus,
-    tools::ToolName,
+    tools::{engine::ToolStatus, spec::ToolName},
     tui::{TuiApp, TuiMessage},
 };
 use ratatui::{

@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::{dirs::Dirs, input::picklist::PickListFilter, tools::ToolName};
+use crate::{dirs::Dirs, input::picklist::PickListFilter, tools::spec::ToolName};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{error::Error, path::Path};
 

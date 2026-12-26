@@ -6,8 +6,10 @@ use super::{Harness, HarnessMsg};
 use crate::{
     diff_view::DiffView,
     render::util::RenderUtil,
-    tool_engine::{ToolResult, ToolStatus},
-    tools::ToolName,
+    tools::{
+        engine::{ToolResult, ToolStatus},
+        spec::ToolName,
+    },
     util::time_now,
 };
 use genai::chat::{ChatMessage, ContentPart, CustomPart, ToolCall, ToolResponse};

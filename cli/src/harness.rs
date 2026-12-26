@@ -22,7 +22,7 @@ use crate::{
     session::Session,
     skills::{Skill, SkillRepo},
     token_usage::{SessionInfo, UsageTotals},
-    tool_engine::{ToolEngine, ToolStatus},
+    tools::engine::{ToolEngine, ToolStatus},
 };
 use genai::chat::{ChatRequest, ChatResponse, Usage};
 use std::{

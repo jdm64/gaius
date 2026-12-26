@@ -10,8 +10,7 @@ use crate::{
     actor::{AnswerSender, FinishedReason},
     commands::Command as GaiusCommand,
     harness::HarnessMsg,
-    tool_engine::ToolStatus,
-    tools::ToolName,
+    tools::{engine::ToolStatus, spec::ToolName},
 };
 use agent_client_protocol::{Client, ConnectionTo, Error, Responder, SentRequest, v1::schema::*};
 use serde_json::{Value, from_str};

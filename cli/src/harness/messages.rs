@@ -3,7 +3,7 @@
  */
 
 use super::{Harness, HarnessMsg};
-use crate::{harness::history_replay::MessageExt, tool_engine::ToolResult};
+use crate::{harness::history_replay::MessageExt, tools::engine::ToolResult};
 use genai::chat::{ChatMessage, MessageContent, ToolCall};
 use serde_json::json;
 use std::error::Error;

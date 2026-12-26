@@ -12,7 +12,7 @@ use crate::{
     render::{Render, history::DisplayPrefs, layout::HistoryLayout},
     selection::Selection,
     token_usage::format_arrows,
-    tool_engine::ToolStatus,
+    tools::engine::ToolStatus,
 };
 use crossterm::{
     event::{

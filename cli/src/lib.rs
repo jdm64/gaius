@@ -26,7 +26,6 @@ pub mod session_legacy;
 pub mod skills;
 pub mod theme;
 pub mod token_usage;
-pub mod tool_engine;
 pub mod tools;
 pub mod tui;
 pub mod tui_actor;
