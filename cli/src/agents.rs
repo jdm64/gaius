@@ -188,6 +188,15 @@ fn hardcoded_agents() -> Vec<AgentDefinition> {
                 exclude: Vec::new(),
             },
         },
+        AgentDefinition {
+            name: "just-bash".to_string(),
+            desc: "only bash tool".to_string(),
+            prompt: String::new(),
+            tools: AgentTools {
+                include: vec![ToolName::Bash.name()],
+                exclude: Vec::new(),
+            },
+        },
     ]
 }
 
