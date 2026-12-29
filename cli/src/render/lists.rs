@@ -259,10 +259,11 @@ impl Render {
                 background: Style::default(),
             },
             |skill, _index| {
+                let prefix = if skill.ui_only { "U " } else { "  " };
                 let label = if skill.description.is_empty() {
-                    skill.name.clone()
+                    format!("{prefix}{}", skill.name)
                 } else {
-                    format!("{} — {}", skill.name, skill.description)
+                    format!("{prefix}{} — {}", skill.name, skill.description)
                 };
                 ListItem::new(label)
             },
