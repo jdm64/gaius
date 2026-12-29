@@ -2,11 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::{
-    dirs::Dirs,
-    session_legacy::deserialize_v4,
-    token_usage::UsageTotals,
-};
+use crate::{dirs::Dirs, session_legacy::deserialize_v4, token_usage::UsageTotals};
 use genai::chat::{ChatMessage, ChatRole, MessageContent, Usage};
 use rmp_serde::{Deserializer, Serializer};
 use serde::{Deserialize, Serialize};
