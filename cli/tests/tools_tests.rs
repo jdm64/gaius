@@ -1,5 +1,6 @@
 use gaius::{
     agents::AgentTools,
+    cancel_handle::CancelHandle,
     harness::Mode,
     skills::{Skill, SkillRepo},
     tools::{
@@ -9,11 +10,41 @@ use gaius::{
 };
 use serde_json::json;
 use std::{
+    fs,
     path::PathBuf,
     sync::OnceLock,
     time::{Duration, SystemTime},
 };
 use tokio::sync::Mutex;
+
+#[tokio::test]
+async fn cancelling_bash_stops_the_child_process() {
+    let marker = std::env::temp_dir().join(format!("gaius-cancel-{}.txt", std::process::id()));
+    let _ = fs::remove_file(&marker);
+    let engine = std::sync::Arc::new(ToolEngine::new(
+        SkillRepo::default(),
+        std::env::temp_dir(),
+        30000,
+        60,
+    ));
+    let cancel = CancelHandle::new();
+    let task_engine = engine.clone();
+    let task_cancel = cancel.clone();
+    let command = format!("sleep 1; echo done > '{}'", marker.display());
+    let task = tokio::spawn(async move {
+        task_engine
+            .execute("bash", &json!({ "command": command }), task_cancel)
+            .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    cancel.cancel();
+    let result = task.await.unwrap();
+    assert!(matches!(result, ToolResult::Failure(text) if text == "Tool cancelled"));
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(!marker.exists(), "cancelled Bash command kept running");
+    let _ = fs::remove_file(marker);
+}
 
 #[test]
 fn resolve_path_expands_home_and_preserves_relative_paths() {
@@ -66,6 +97,7 @@ async fn plan_tool_returns_plan_text() {
         &json!({
             "plan": "# Implement feature\n\nBackground information"
         }),
+        CancelHandle::new(),
     )
     .await;
 
@@ -90,6 +122,7 @@ async fn plan_tool_renders_arbitrary_fields() {
         &json!({
             "plan": "# Refactor auth\n\nRisks and considerations"
         }),
+        CancelHandle::new(),
     )
     .await;
 
@@ -109,7 +142,11 @@ async fn plan_tool_requires_content() {
         30000,
         60,
     )
-    .execute("plan", &json!({ "goal": "Refactor auth" }))
+    .execute(
+        "plan",
+        &json!({ "goal": "Refactor auth" }),
+        CancelHandle::new(),
+    )
     .await;
 
     match result {
@@ -143,6 +180,7 @@ async fn edit_file_returns_compact_diff_view() {
             "old_string": "three\n",
             "new_string": "THREE\n"
         }),
+        CancelHandle::new(),
     )
     .await;
 
@@ -186,6 +224,7 @@ async fn glob_returns_relative_paths() {
     .execute(
         "glob",
         &json!({ "file_pattern": "*.txt", "path": "nested" }),
+        CancelHandle::new(),
     )
     .await;
 
@@ -216,6 +255,7 @@ async fn grep_returns_relative_paths() {
     .execute(
         "grep",
         &json!({ "text_pattern": "match", "path": "nested/sample.txt" }),
+        CancelHandle::new(),
     )
     .await;
 
@@ -235,7 +275,9 @@ async fn grep_requires_a_search_pattern() {
         30000,
         60,
     );
-    let result = engine.execute("grep", &json!({ "path": "." })).await;
+    let result = engine
+        .execute("grep", &json!({ "path": "." }), CancelHandle::new())
+        .await;
 
     assert!(matches!(
         result,
@@ -252,7 +294,11 @@ async fn glob_defaults_to_workspace_when_path_is_omitted() {
 
     let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
     let result = engine
-        .execute("glob", &json!({ "file_pattern": "*.rs" }))
+        .execute(
+            "glob",
+            &json!({ "file_pattern": "*.rs" }),
+            CancelHandle::new(),
+        )
         .await;
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -274,6 +320,7 @@ async fn glob_rejects_file_pattern_for_file_path() {
         .execute(
             "glob",
             &json!({ "path": "sample.txt", "file_pattern": "*.txt" }),
+            CancelHandle::new(),
         )
         .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -296,7 +343,11 @@ async fn glob_file_pattern_filters_directories() {
 
     let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
     let result = engine
-        .execute("glob", &json!({ "path": "nested", "file_pattern": "*.rs" }))
+        .execute(
+            "glob",
+            &json!({ "path": "nested", "file_pattern": "*.rs" }),
+            CancelHandle::new(),
+        )
         .await;
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -323,6 +374,7 @@ async fn glob_file_pattern_matches_directory_names() {
         .execute(
             "glob",
             &json!({ "path": "nested", "file_pattern": "inner" }),
+            CancelHandle::new(),
         )
         .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -345,6 +397,7 @@ async fn grep_limits_text_results() {
         .execute(
             "grep",
             &json!({ "path": "sample.txt", "text_pattern": "hit" }),
+            CancelHandle::new(),
         )
         .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -369,18 +422,24 @@ async fn grep_treats_empty_patterns_as_absent() {
 
     let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
     let none = engine
-        .execute("grep", &json!({ "file_pattern": "", "text_pattern": "" }))
+        .execute(
+            "grep",
+            &json!({ "file_pattern": "", "text_pattern": "" }),
+            CancelHandle::new(),
+        )
         .await;
     let glob = engine
         .execute(
             "grep",
             &json!({ "file_pattern": "*.txt", "text_pattern": "" }),
+            CancelHandle::new(),
         )
         .await;
     let text = engine
         .execute(
             "grep",
             &json!({ "file_pattern": "", "text_pattern": "needle" }),
+            CancelHandle::new(),
         )
         .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -407,6 +466,7 @@ async fn grep_combines_file_and_text_patterns() {
         .execute(
             "grep",
             &json!({ "file_pattern": "*.rs", "text_pattern": "needle" }),
+            CancelHandle::new(),
         )
         .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -430,10 +490,10 @@ async fn find_rejects_invalid_patterns() {
 
     let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
     let glob = engine
-        .execute("glob", &json!({ "file_pattern": "[" }))
+        .execute("glob", &json!({ "file_pattern": "[" }), CancelHandle::new())
         .await;
     let text = engine
-        .execute("grep", &json!({ "text_pattern": "[" }))
+        .execute("grep", &json!({ "text_pattern": "[" }), CancelHandle::new())
         .await;
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -458,7 +518,11 @@ async fn glob_limits_results() {
 
     let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
     let result = engine
-        .execute("glob", &json!({ "file_pattern": "*.txt" }))
+        .execute(
+            "glob",
+            &json!({ "file_pattern": "*.txt" }),
+            CancelHandle::new(),
+        )
         .await;
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -485,7 +549,11 @@ async fn glob_keeps_newest_entries_when_limited() {
 
     let engine = ToolEngine::new(SkillRepo::default(), dir.clone(), 30000, 60);
     let result = engine
-        .execute("glob", &json!({ "file_pattern": "*.txt" }))
+        .execute(
+            "glob",
+            &json!({ "file_pattern": "*.txt" }),
+            CancelHandle::new(),
+        )
         .await;
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -512,6 +580,7 @@ async fn glob_rejects_missing_path() {
         .execute(
             "glob",
             &json!({ "path": "missing", "file_pattern": "*.rs" }),
+            CancelHandle::new(),
         )
         .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -552,6 +621,7 @@ async fn skill_tool_returns_body_for_existing_skill() {
             &json!({
                 "name": "test-skill"
             }),
+            CancelHandle::new(),
         )
         .await;
 
@@ -576,6 +646,7 @@ async fn skill_tool_returns_error_for_missing_skill() {
         &json!({
             "name": "nonexistent"
         }),
+        CancelHandle::new(),
     )
     .await;
 
@@ -595,7 +666,7 @@ async fn skill_tool_requires_name() {
         30000,
         60,
     )
-    .execute("skill", &json!({}))
+    .execute("skill", &json!({}), CancelHandle::new())
     .await;
 
     match result {
@@ -662,7 +733,7 @@ async fn webfetch_returns_cleaned_html_text() {
         30000,
         60,
     )
-    .execute("webfetch", &json!({ "url": url }))
+    .execute("webfetch", &json!({ "url": url }), CancelHandle::new())
     .await;
 
     match result {
@@ -692,7 +763,7 @@ async fn webfetch_returns_raw_text_for_non_html() {
         30000,
         60,
     )
-    .execute("webfetch", &json!({ "url": url }))
+    .execute("webfetch", &json!({ "url": url }), CancelHandle::new())
     .await;
 
     match result {
@@ -712,7 +783,7 @@ async fn webfetch_returns_error_on_non_success() {
         30000,
         60,
     )
-    .execute("webfetch", &json!({ "url": url }))
+    .execute("webfetch", &json!({ "url": url }), CancelHandle::new())
     .await;
 
     match result {
@@ -731,7 +802,7 @@ async fn webfetch_requires_url() {
         30000,
         60,
     )
-    .execute("webfetch", &json!({}))
+    .execute("webfetch", &json!({}), CancelHandle::new())
     .await;
 
     match result {
@@ -750,7 +821,11 @@ async fn webfetch_rejects_unsupported_scheme() {
         30000,
         60,
     )
-    .execute("webfetch", &json!({ "url": "file:///etc/passwd" }))
+    .execute(
+        "webfetch",
+        &json!({ "url": "file:///etc/passwd" }),
+        CancelHandle::new(),
+    )
     .await;
 
     match result {

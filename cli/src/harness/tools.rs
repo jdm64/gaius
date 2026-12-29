@@ -31,7 +31,7 @@ impl Harness {
 
             let result = self
                 .tool_engine
-                .execute(&tc.fn_name, &tc.fn_arguments)
+                .execute(&tc.fn_name, &tc.fn_arguments, self.cancel_handle())
                 .await;
             let status = result.status();
             match result {

@@ -4,6 +4,7 @@
 
 use crate::{
     agents::AgentTools,
+    cancel_handle::CancelHandle,
     config::Config,
     diff_view::DiffView,
     harness::Mode,
@@ -12,8 +13,26 @@ use crate::{
 };
 use genai::chat::Tool;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+};
 use tokio::process::Command;
+
+#[cfg(unix)]
+struct ProcessGroupGuard(Option<u32>);
+
+#[cfg(unix)]
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            // SAFETY: kill is called with the process-group id established for this child.
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -101,6 +120,10 @@ impl ToolEngine {
     }
 
     pub fn resolve_path(&self, path: &str) -> PathBuf {
+        Self::resolve_path_from(path, &self.proj_dir)
+    }
+
+    pub fn resolve_path_from(path: &str, proj: &Path) -> PathBuf {
         if (path == "~" || path.starts_with("~/"))
             && let Some(home) = dirs::home_dir()
         {
@@ -111,7 +134,7 @@ impl ToolEngine {
         if path.is_absolute() {
             path.to_path_buf()
         } else {
-            self.proj_dir.join(path)
+            proj.join(path)
         }
     }
 
@@ -137,20 +160,45 @@ impl ToolEngine {
             .collect()
     }
 
-    pub async fn execute(&self, name: &str, args: &Value) -> ToolResult {
-        match ToolName::from_name(name) {
-            Some(ToolName::Read) => self.read_tool(args),
-            Some(ToolName::Write) => self.write_tool(args),
-            Some(ToolName::Edit) => self.edit_tool(args),
-            Some(ToolName::Bash) => self.bash_tool(args).await,
-            Some(ToolName::Glob) => self.find_tool(args, true),
-            Some(ToolName::Grep) => self.find_tool(args, false),
-            Some(ToolName::Ask) => self.ask_tool(args),
-            Some(ToolName::Plan) => self.plan_tool(args),
-            Some(ToolName::Skill) => self.skill_tool(args),
-            Some(ToolName::WebFetch) => Self::webfetch_tool(args).await,
-            Some(ToolName::WebSearch) => Self::websearch_tool(args).await,
-            None => ToolResult::Failure(format!("Unknown tool call: {} ({})", name, args)),
+    pub async fn execute(&self, name: &str, args: &Value, cancel: CancelHandle) -> ToolResult {
+        if cancel.is_cancel() {
+            return ToolResult::Failure("Tool cancelled".to_string());
+        }
+
+        let execution = async {
+            match ToolName::from_name(name) {
+                Some(ToolName::Read) => self.read_tool(args),
+                Some(ToolName::Write) => self.write_tool(args),
+                Some(ToolName::Edit) => self.edit_tool(args),
+                Some(ToolName::Bash) => self.bash_tool(args).await,
+                Some(ToolName::Glob) => self.find_tool(args, true, cancel.clone()).await,
+                Some(ToolName::Grep) => self.find_tool(args, false, cancel.clone()).await,
+                Some(ToolName::Ask) => self.ask_tool(args),
+                Some(ToolName::Plan) => self.plan_tool(args),
+                Some(ToolName::Skill) => self.skill_tool(args),
+                Some(ToolName::WebFetch) => Self::webfetch_tool(args).await,
+                Some(ToolName::WebSearch) => Self::websearch_tool(args).await,
+                None => ToolResult::Failure(format!("Unknown tool call: {} ({})", name, args)),
+            }
+        };
+        tokio::pin!(execution);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.notified() => {
+                    if cancel.is_cancel() {
+                        return ToolResult::Failure("Tool cancelled".to_string());
+                    }
+                }
+                result = &mut execution => {
+                    // Prefer cancellation when it lands at the same time as completion.
+                    return if cancel.is_cancel() {
+                        ToolResult::Failure("Tool cancelled".to_string())
+                    } else {
+                        result
+                    };
+                }
+            }
         }
     }
 
@@ -208,25 +256,43 @@ impl ToolEngine {
             }
             None => return Self::required_arg(ArgName::Command),
         };
-        match Command::new("bash")
+        let mut process = Command::new("bash");
+        process
             .arg("-c")
             .arg(command)
             .current_dir(&self.proj_dir)
-            .output()
-            .await
-        {
-            Ok(output) => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let result = format!(
-                    "{}\nstdout:\n{}\nstderr:\n{}",
-                    output.status, stdout, stderr
-                );
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        process.process_group(0);
 
-                if output.status.success() {
-                    ToolResult::Text(result)
-                } else {
-                    ToolResult::Error(result)
+        match process.spawn() {
+            Ok(child) => {
+                #[cfg(unix)]
+                let mut process_group_guard = ProcessGroupGuard(child.id());
+                let output = child.wait_with_output().await;
+                #[cfg(unix)]
+                {
+                    process_group_guard.0 = None;
+                }
+                match output {
+                    Ok(output) => {
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        let result = format!(
+                            "{}\nstdout:\n{}\nstderr:\n{}",
+                            output.status, stdout, stderr
+                        );
+
+                        if output.status.success() {
+                            ToolResult::Text(result)
+                        } else {
+                            ToolResult::Error(result)
+                        }
+                    }
+                    Err(e) => ToolResult::Error(format!("Error executing command: {}", e)),
                 }
             }
             Err(e) => ToolResult::Error(format!("Error executing command: {}", e)),

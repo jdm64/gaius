@@ -2,9 +2,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::tools::{
-    engine::{ToolEngine, ToolResult},
-    spec::ArgName,
+use crate::{
+    cancel_handle::CancelHandle,
+    tools::{
+        engine::{ToolEngine, ToolResult},
+        spec::ArgName,
+    },
 };
 use ignore::{
     Walk, WalkBuilder,
@@ -23,7 +26,27 @@ const FIND_LIMIT: usize = 100;
 const FIND_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl ToolEngine {
-    pub(super) fn find_tool(&self, args: &Value, is_glob: bool) -> ToolResult {
+    pub(super) async fn find_tool(
+        &self,
+        args: &Value,
+        is_glob: bool,
+        cancel: CancelHandle,
+    ) -> ToolResult {
+        let args = args.clone();
+        let proj_dir = self.proj_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            Self::find_tool_blocking(&proj_dir, &args, is_glob, &cancel)
+        })
+        .await
+        .unwrap_or_else(|error| ToolResult::Error(format!("Find tool failed: {error}")))
+    }
+
+    fn find_tool_blocking(
+        proj_dir: &Path,
+        args: &Value,
+        is_glob: bool,
+        cancel: &CancelHandle,
+    ) -> ToolResult {
         let path_str = Self::non_empty_arg(args, ArgName::Path).unwrap_or_default();
         let file_pattern = Self::non_empty_arg(args, ArgName::FilePattern);
         let text_pattern = Self::non_empty_arg(args, ArgName::TextPattern);
@@ -38,7 +61,7 @@ impl ToolEngine {
             ));
         }
 
-        let root = self.resolve_path(path_str);
+        let root = Self::resolve_path_from(path_str, proj_dir);
         if !root.exists() {
             return ToolResult::Error(format!("path does not exist: {}", path_str));
         }
@@ -66,6 +89,9 @@ impl ToolEngine {
         let deadline = Instant::now() + FIND_TIMEOUT;
 
         for entry in walker {
+            if cancel.is_cancel() {
+                return ToolResult::Failure("Tool cancelled".to_string());
+            }
             if Instant::now() >= deadline {
                 timed_out = true;
                 break;
@@ -82,14 +108,18 @@ impl ToolEngine {
                 && is_file
             {
                 let path = entry.into_path();
-                self.grep_file(
+                Self::grep_file(
+                    proj_dir,
                     &path,
                     regex,
                     &mut text_results,
-                    cap,
                     deadline,
+                    cancel,
                     &mut timed_out,
                 );
+                if cancel.is_cancel() {
+                    return ToolResult::Failure("Tool cancelled".to_string());
+                }
                 if timed_out || text_results.len() >= cap {
                     break;
                 }
@@ -142,7 +172,7 @@ impl ToolEngine {
         let mut results: Vec<String> = newest
             .into_iter()
             .map(|Reverse((_, path))| {
-                path.strip_prefix(&self.proj_dir)
+                path.strip_prefix(proj_dir)
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .into_owned()
@@ -154,13 +184,13 @@ impl ToolEngine {
         ToolResult::Text(results.join("\n"))
     }
 
-    pub(super) fn grep_file(
-        &self,
+    fn grep_file(
+        proj_dir: &Path,
         path: &Path,
         regex: &Regex,
         results: &mut Vec<String>,
-        cap: usize,
         deadline: Instant,
+        cancel: &CancelHandle,
         timed_out: &mut bool,
     ) {
         let content = match std::fs::read_to_string(path) {
@@ -168,15 +198,18 @@ impl ToolEngine {
             Err(_) => return,
         };
         for (line_num, line) in content.lines().enumerate() {
+            if cancel.is_cancel() {
+                break;
+            }
             if Instant::now() >= deadline {
                 *timed_out = true;
                 break;
             }
-            if results.len() >= cap {
+            if results.len() > FIND_LIMIT {
                 break;
             }
             if regex.is_match(line) {
-                let display_path = path.strip_prefix(&self.proj_dir).unwrap_or(path);
+                let display_path = path.strip_prefix(proj_dir).unwrap_or(path);
                 results.push(format!(
                     "{}:{}: {}",
                     display_path.to_string_lossy(),
