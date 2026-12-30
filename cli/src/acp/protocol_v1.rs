@@ -111,15 +111,26 @@ impl ProtocolV1 {
                     return None;
                 }
             }
-            HarnessMsg::QueueChanged(_)
-            | HarnessMsg::ModeChanged(_)
+            HarnessMsg::CompactStart { msg_id, .. } => SessionUpdate::CompactionUpdate(
+                CompactionUpdate::new(msg_id.to_string(), CompactionStatus::InProgress),
+            ),
+            HarnessMsg::CompactSummary { msg_id, content } => {
+                let block = ContentBlock::Text(TextContent::new(content));
+                SessionUpdate::CompactionUpdate(
+                    CompactionUpdate::new(msg_id.to_string(), CompactionStatus::Completed)
+                        .summary(vec![block]),
+                )
+            }
+            HarnessMsg::QueueChanged(size) => SessionUpdate::Notice(Notice::new(
+                NoticeSeverity::Info,
+                format!("Queued prompts: {size}"),
+            )),
+            HarnessMsg::ModeChanged(_)
             | HarnessMsg::TurnStarted(_)
             | HarnessMsg::TurnDuration(_)
             | HarnessMsg::DiffView(_)
             | HarnessMsg::AskUser { .. }
-            | HarnessMsg::SystemMessage(_)
-            | HarnessMsg::CompactStart { .. }
-            | HarnessMsg::CompactSummary { .. } => return None,
+            | HarnessMsg::SystemMessage(_) => return None,
         };
         Some(SessionNotification::new(session_id.to_string(), update))
     }
