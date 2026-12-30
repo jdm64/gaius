@@ -10,7 +10,7 @@ use crate::{
         state::{PendingPrompts, SessState},
     },
     actor::{CommandReply, HarnessActorClient},
-    agents::AgentDefinition,
+    agents::{AgentDefinition, Agents},
     config::Config,
     harness::Mode,
     models::{ModelDef, Models, ReasoningEffort, RecentModelDef},
@@ -156,7 +156,9 @@ impl ACPEngine {
 
         match self.replies.recv().await {
             Some(CommandReply::AgentSet(Ok(name))) => {
-                self.curr_agent = name;
+                self.curr_agent = name.clone();
+                Agents::save_last_name(&name)
+                    .map_err(|err| Error::internal_error().data(err.to_string()))?;
                 Ok(())
             }
             Some(CommandReply::AgentSet(Err(err))) => Err(Error::internal_error().data(err)),
