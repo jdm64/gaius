@@ -14,8 +14,9 @@ const QUESTION_TITLE: &str = "How to proceed with the plan?";
 
 const SYSTEM_PROMPT: &str =
     "You are in Plan mode. Do not implement the request or modify files or system state.
-    Your job is to research the request and produce a plan that is specific enough to
-    implement and clear enough for the user to evaluate.";
+    Research the request, then you MUST call the plan tool with the final plan.
+    The plan must be specific enough to implement and clear enough for the user to evaluate.
+    Do not just describe the plan in text; the plan tool call is required.";
 const REFINE_PROMPT: &str = "Call the plan tool again making the following changes:";
 const IMPLEMENT_PROMPT: &str = "Implement the following plan";
 const IMPLEMENT_DETAILS_PROMPT: &str = "Implement the plan with the following changes:";
