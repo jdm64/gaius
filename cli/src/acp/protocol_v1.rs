@@ -125,12 +125,14 @@ impl ProtocolV1 {
                 NoticeSeverity::Info,
                 format!("Queued prompts: {size}"),
             )),
+            HarnessMsg::SystemMessage(message) => SessionUpdate::Notice(
+                Notice::new(NoticeSeverity::Error, "System Message").description(message.clone()),
+            ),
             HarnessMsg::ModeChanged(_)
             | HarnessMsg::TurnStarted(_)
             | HarnessMsg::TurnDuration(_)
             | HarnessMsg::DiffView(_)
-            | HarnessMsg::AskUser { .. }
-            | HarnessMsg::SystemMessage(_) => return None,
+            | HarnessMsg::AskUser { .. } => return None,
         };
         Some(SessionNotification::new(session_id.to_string(), update))
     }

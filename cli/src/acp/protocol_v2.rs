@@ -123,10 +123,6 @@ impl ProtocolV2 {
                     return None;
                 }
             }
-            HarnessMsg::DiffView(_)
-            | HarnessMsg::ModeChanged(_)
-            | HarnessMsg::AskUser { .. }
-            | HarnessMsg::SystemMessage(_) => return None,
             HarnessMsg::CompactStart { msg_id, .. } => SessionUpdate::CompactionUpdate(
                 CompactionUpdate::new(msg_id.to_string()).status(CompactionStatus::InProgress),
             ),
@@ -142,6 +138,12 @@ impl ProtocolV2 {
                 NoticeSeverity::Info,
                 format!("Queued prompts: {size}"),
             )),
+            HarnessMsg::SystemMessage(message) => SessionUpdate::Notice(
+                Notice::new(NoticeSeverity::Error, "System Message").description(message.clone()),
+            ),
+            HarnessMsg::ModeChanged(_) | HarnessMsg::DiffView(_) | HarnessMsg::AskUser { .. } => {
+                return None;
+            }
         };
         Some(UpdateSessionNotification::new(session_id, update))
     }
