@@ -14,6 +14,7 @@ use crate::{
 };
 use agent_client_protocol::{Client, ConnectionTo, Error, Responder, SentRequest, v1::schema::*};
 use serde_json::{Value, from_str};
+use uuid::Uuid;
 
 pub struct ProtocolV1;
 
@@ -61,28 +62,35 @@ impl ProtocolV1 {
     ) -> Option<SessionNotification> {
         let text = |s: String| ContentBlock::Text(TextContent::new(s));
         let update = match msg {
-            HarnessMsg::UserPrompt { content, .. } => {
+            HarnessMsg::UserPrompt { msg_id, content } => {
                 if is_event {
                     // live prompt, so client already has it because it sent it.
                     return None;
                 }
-                SessionUpdate::UserMessageChunk(ContentChunk::new(text(content.clone())))
+                SessionUpdate::UserMessageChunk(
+                    ContentChunk::new(text(content.clone()))
+                        .message_id(MessageId::new(msg_id.to_string())),
+                )
             }
-            HarnessMsg::AgentMessage { content, .. } => {
-                SessionUpdate::AgentMessageChunk(ContentChunk::new(text(content.clone())))
-            }
+            HarnessMsg::AgentMessage { msg_id, content } => SessionUpdate::AgentMessageChunk(
+                ContentChunk::new(text(content.clone()))
+                    .message_id(MessageId::new(msg_id.to_string())),
+            ),
             HarnessMsg::PlanMessage {
                 plan_id, content, ..
             } => SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::markdown(
                 plan_id.clone(),
                 content.clone(),
             ))),
-            HarnessMsg::AgentChunk { content, .. } => {
-                SessionUpdate::AgentMessageChunk(ContentChunk::new(text(content.clone())))
-            }
-            HarnessMsg::Thinking { content, .. } | HarnessMsg::ThinkingChunk { content, .. } => {
-                SessionUpdate::AgentThoughtChunk(ContentChunk::new(text(content.clone())))
-            }
+            HarnessMsg::AgentChunk { msg_id, content } => SessionUpdate::AgentMessageChunk(
+                ContentChunk::new(text(content.clone()))
+                    .message_id(MessageId::new(msg_id.to_string())),
+            ),
+            HarnessMsg::Thinking { msg_id, content }
+            | HarnessMsg::ThinkingChunk { msg_id, content } => SessionUpdate::AgentThoughtChunk(
+                ContentChunk::new(text(content.clone()))
+                    .message_id(MessageId::new(msg_id.to_string())),
+            ),
             HarnessMsg::ToolCall {
                 call_id,
                 name,
@@ -230,7 +238,9 @@ impl ACPProtocol for ProtocolV1 {
 
     fn send_agent_msg(&self, session_id: &str, content: String, cx: &ConnectionTo<Client>) {
         let text = ContentBlock::Text(TextContent::new(content));
-        let update = SessionUpdate::AgentMessageChunk(ContentChunk::new(text));
+        let update = SessionUpdate::AgentMessageChunk(
+            ContentChunk::new(text).message_id(MessageId::new(Uuid::now_v7().to_string())),
+        );
         let _ = cx.send_notification(SessionNotification::new(session_id.to_string(), update));
     }
 
