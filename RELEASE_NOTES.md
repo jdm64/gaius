@@ -1,3 +1,19 @@
+## v0.9.0
+
+### New features
+- Added the built-in `just-bash` agent, which exposes only the Bash tool.
+- Added `/plan` command ACP to toggle plan mode.
+- Skills are available in the TUI command list with an `sk` prefix.
+- Skills can be marked with `ui-only: true` to be omitted from the agent system prompt.
+
+### Improvements
+- ACP now supports setting the session title.
+- Clarified in the system prompt that plan mode requires doing research before calling the plan tool.
+- Improve cancellation support by passing the cancel handle to running tools and allow bash to be interrupted.
+- ACP persists the last selected agent.
+- ACPv1 now reports compaction lifecycle changes and queued prompts as v2 was doing.
+- ACP renders system messages as error notices.
+
 ## v0.8.0
 
 ### New features
